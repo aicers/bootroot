@@ -214,6 +214,6 @@ mod tests {
     #[test]
     #[should_panic(expected = "does not declare")]
     fn an_undeclared_role_is_rejected() {
-        assert_declared_image("prometheus", "prom/prometheus:v3.13.1", "fixture");
+        assert_declared_image("prometheus", "prom/prometheus:v3.13.5", "fixture");
     }
 }

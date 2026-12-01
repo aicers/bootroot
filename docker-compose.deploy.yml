@@ -194,7 +194,7 @@ services:
       driver: journald
 
   prometheus:
-    image: ${PROMETHEUS_IMAGE:-prom/prometheus:v3.13.1}
+    image: ${PROMETHEUS_IMAGE:-prom/prometheus:v3.13.5}
     container_name: ${BOOTROOT_INSTANCE:-bootroot}-prometheus
     restart: always
     profiles:
@@ -208,7 +208,7 @@ services:
       - prometheus-data:/prometheus
 
   grafana:
-    image: ${GRAFANA_IMAGE:-grafana/grafana:13.0.3}
+    image: ${GRAFANA_IMAGE:-grafana/grafana:13.2.5}
     container_name: ${BOOTROOT_INSTANCE:-bootroot}-grafana
     restart: always
     profiles:
@@ -226,7 +226,7 @@ services:
       - "${GRAFANA_LAN_BIND_ADDR:-127.0.0.1}:3000:3000"
 
   grafana-public:
-    image: ${GRAFANA_IMAGE:-grafana/grafana:13.0.3}
+    image: ${GRAFANA_IMAGE:-grafana/grafana:13.2.5}
     container_name: ${BOOTROOT_INSTANCE:-bootroot}-grafana-public
     restart: always
     profiles:

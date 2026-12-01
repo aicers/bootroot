@@ -178,7 +178,7 @@ services:
       default:
 
   prometheus:
-    image: prom/prometheus:v3.13.1
+    image: prom/prometheus:v3.13.5
     container_name: ${BOOTROOT_INSTANCE:-bootroot}-prometheus
     restart: always
     profiles:
@@ -192,7 +192,7 @@ services:
       - prometheus-data:/prometheus
 
   grafana:
-    image: grafana/grafana:13.0.3
+    image: grafana/grafana:13.2.5
     container_name: ${BOOTROOT_INSTANCE:-bootroot}-grafana
     restart: always
     profiles:
@@ -210,7 +210,7 @@ services:
       - "${GRAFANA_LAN_BIND_ADDR:-127.0.0.1}:3000:3000"
 
   grafana-public:
-    image: grafana/grafana:13.0.3
+    image: grafana/grafana:13.2.5
     container_name: ${BOOTROOT_INSTANCE:-bootroot}-grafana-public
     restart: always
     profiles:
