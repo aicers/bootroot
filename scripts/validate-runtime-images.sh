@@ -323,7 +323,7 @@ expect_fail "extra declaration (build-only base)" "declared dependency 'debian' 
 
 MONITORING="$(mutate monitoring.json "d['dependencies'].append({
   'dependency': 'prometheus', 'repository': 'docker.io/prom/prometheus',
-  'tag': 'v3.13.1', 'version': '3.13.1', 'digest': '$OTHER_DIGEST',
+  'tag': 'v3.13.5', 'version': '3.13.5', 'digest': '$OTHER_DIGEST',
   'platforms': ['linux/amd64']})")"
 expect_fail "monitoring extra declaration" "declared dependency 'prometheus' is not run" \
   --declaration "$MONITORING" check --compose-set "$DEPLOY"
