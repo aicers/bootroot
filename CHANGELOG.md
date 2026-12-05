@@ -4,6 +4,34 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0](https://github.com/aicers/bootroot/compare/0.8.4...0.9.0) - 2026-12-05
+
+### Added
+
+- feat!: require X25519MLKEM768 over TLS 1.3 for internal clients ([#1237](https://github.com/aicers/bootroot/pull/1237))
+- feat!: require X25519MLKEM768 for the registrar and TLS 1.3 for step-ca ([#1236](https://github.com/aicers/bootroot/pull/1236))
+- feat: pause a full CA rotation before step-ca switches to the new root ([#1225](https://github.com/aicers/bootroot/pull/1225))
+
+### Fixed
+
+- fix: give staged CA keys the live keys' mode and owner ([#1227](https://github.com/aicers/bootroot/pull/1227))
+- fix(deps): update url to 2.5.9 for RUSTSEC-2026-0592 ([#1218](https://github.com/aicers/bootroot/pull/1218))
+
+### Other
+
+- chore(deps): bump anyhow, clap and webpki-root-certs ([#1230](https://github.com/aicers/bootroot/pull/1230))
+- chore(deps): bump rust to 1.100.0 in http01-responder image ([#1212](https://github.com/aicers/bootroot/pull/1212))
+- test: isolate resumed CA rotation tests from Docker ([#1200](https://github.com/aicers/bootroot/pull/1200))
+- chore: update shared instruction blocks to 0.6.6 ([#1231](https://github.com/aicers/bootroot/pull/1231))
+- chore(deps): move the monitoring stack to Prometheus v3.13.5 and Grafana 13.2.5 ([#1232](https://github.com/aicers/bootroot/pull/1232))
+- refactor!: refuse a rotation-state.json without the staging fields ([#1229](https://github.com/aicers/bootroot/pull/1229))
+- test: remove anonymous volumes when tests remove containers ([#1224](https://github.com/aicers/bootroot/pull/1224))
+- ci: publish squash-merged release PRs ([#1220](https://github.com/aicers/bootroot/pull/1220))
+- chore: update shared instruction blocks to 0.6.4 ([#1216](https://github.com/aicers/bootroot/pull/1216))
+- chore: update shared instruction blocks to 0.6.3 ([#1215](https://github.com/aicers/bootroot/pull/1215))
+- ci: automate releases with release-plz ([#1211](https://github.com/aicers/bootroot/pull/1211))
+- Keep the release notes scratch file out of /tmp
+
 ## [0.8.4] - 2026-11-13
 
 ### Fixed
