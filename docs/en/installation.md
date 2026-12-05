@@ -211,7 +211,7 @@ the temporary `POSTGRES_PASSWORD`), `bootroot rotate db` and
 whatever `sslmode` a DSN names, and default to `verify-full`: the server's
 certificate must chain to the CA root in `secrets/certs/root_ca.crt` and be
 valid for the name `postgres`. They offer the hybrid post-quantum key
-exchange X25519MLKEM768 first, and never fall back to plaintext or to
+exchange X25519MLKEM768 only, and never fall back to plaintext or to
 TLS 1.2. The one exception is an admin DSN that asks for `sslmode=disable`,
 in `POSTGRES_SSLMODE` or `--db-admin-dsn`: it connects without TLS, and
 PostgreSQL refuses it. They dial the DSN's host, which must then be an IP

@@ -332,10 +332,14 @@ async fn wait_for_served_leaf(
     interval: Duration,
 ) -> ProbeOutcome {
     bootroot::tls::install_crypto_provider();
-    let config = rustls::ClientConfig::builder()
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(AcceptAnyServerCert))
-        .with_no_client_auth();
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        bootroot::tls::default_profile_provider(),
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .expect("the default profile supports TLS 1.3")
+    .dangerous()
+    .with_custom_certificate_verifier(Arc::new(AcceptAnyServerCert))
+    .with_no_client_auth();
     let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
 
     let end = tokio::time::Instant::now() + deadline;
@@ -574,6 +578,103 @@ mod tests {
             }
         });
         port
+    }
+
+    #[test]
+    fn served_leaf_probe_ignores_a_classical_process_default() {
+        const CHILD: &str = "BOOTROOT_TEST_PROBE_CLASSICAL_PROVIDER";
+        const TEST: &str = "commands::rotate::infra_cert::tests::served_leaf_probe_ignores_a_classical_process_default";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args(["--exact", TEST, "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .expect("child test");
+            assert!(
+                output.status.success(),
+                "stdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        }
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519];
+        provider.install_default().expect("fresh child process");
+        served_leaf_probe_requires_hybrid_tls13();
+    }
+
+    #[tokio::test]
+    async fn served_leaf_probe_requires_hybrid_tls13() {
+        for mode in 0..3 {
+            let cert = generate_test_cert("openbao.internal");
+            let expected = fingerprint(&cert.cert_der);
+            let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+            provider.kx_groups = vec![if mode == 0 {
+                rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768
+            } else {
+                rustls::crypto::aws_lc_rs::kx_group::X25519
+            }];
+            let version = if mode == 2 {
+                &rustls::version::TLS12
+            } else {
+                &rustls::version::TLS13
+            };
+            let config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+                .with_protocol_versions(&[version])
+                .expect("versions")
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![CertificateDer::from(cert.cert_der)],
+                    rustls::pki_types::PrivatePkcs8KeyDer::from(cert.key_der).into(),
+                )
+                .expect("server");
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind");
+            let port = listener.local_addr().expect("address").port();
+            let task = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.expect("accept");
+                let Ok(tls) = tokio_rustls::TlsAcceptor::from(Arc::new(config))
+                    .accept(stream)
+                    .await
+                else {
+                    return None;
+                };
+                Some(
+                    tls.get_ref()
+                        .1
+                        .negotiated_key_exchange_group()
+                        .expect("group")
+                        .name(),
+                )
+            });
+            let outcome = wait_for_served_leaf(
+                "127.0.0.1",
+                port,
+                expected.as_ref(),
+                Duration::ZERO,
+                Duration::ZERO,
+            )
+            .await;
+            assert_eq!(
+                outcome,
+                if mode == 0 {
+                    ProbeOutcome::Matched
+                } else {
+                    ProbeOutcome::Unreachable
+                }
+            );
+            assert_eq!(
+                task.await.expect("server task"),
+                if mode == 0 {
+                    Some(rustls::NamedGroup::X25519MLKEM768)
+                } else {
+                    None
+                }
+            );
+        }
     }
 
     /// Exercises `run_rotate(RotateCommand::InfraCert)` end-to-end for an

@@ -207,7 +207,7 @@ bootroot가 직접 PostgreSQL에 맺는 연결 — `bootroot init`(PostgreSQL �
 사용해 서버를 완전히 검증하며, 기본값은 `verify-full`입니다. 서버
 인증서는 `secrets/certs/root_ca.crt`의 CA 루트로 체인이 이어져야 하고
 `postgres`라는 이름에 대해 유효해야 합니다. 하이브리드 양자내성 키 교환
-X25519MLKEM768을 가장 먼저 제시하며, 평문이나 TLS 1.2로 되돌아가지
+X25519MLKEM768만 제시하며, 평문이나 TLS 1.2로 되돌아가지
 않습니다. 유일한 예외는 `POSTGRES_SSLMODE`나 `--db-admin-dsn`에서
 `sslmode=disable`을 요구하는 관리자 DSN으로, TLS 없이 연결하며
 PostgreSQL이 거부합니다. 연결은 DSN의 호스트로 맺으므로 호스트는 IP

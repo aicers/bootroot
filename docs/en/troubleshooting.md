@@ -466,7 +466,17 @@ Registrar endpoint could not complete a TLS handshake: peer is incompatible: NoK
 
 step-ca also accepts only TLS 1.3: an ACME client offering only TLS 1.2 is
 refused. step-ca has no key-exchange group setting, so it still accepts
-classical X25519 over TLS 1.3.
+classical X25519 over TLS 1.3. bootroot's own clients offer step-ca only
+X25519MLKEM768, so their connections negotiate that group.
+
+All bootroot clients trusting a deployment CA bundle or pins offer only
+X25519MLKEM768 over TLS 1.3. This includes a publicly trusted OpenBao when
+`with_local_trust` finds a local bundle: that server, or a TLS proxy trusted
+through a custom bundle, must support this profile too. External clients
+trusting only public roots keep the library defaults: public ACME clients
+without `trust.ca_bundle_path`, `OpenBaoClient::new`, and
+`OpenBaoClient::with_local_trust` without a local bundle. Plain HTTP is
+unchanged.
 
 The remedy is a client that offers the group: bootroot's binaries of this
 release, or a tool built on OpenSSL 3.5 or later or Go 1.24 or later. To check

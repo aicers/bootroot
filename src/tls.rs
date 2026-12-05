@@ -37,7 +37,8 @@ pub(crate) const OPENBAO_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Two modes:
 /// - **System roots** (no `ca_bundle_path`): default webpki verification.
 /// - **Custom CA bundle** (with optional SHA-256 pinning): loads the bundle
-///   and optionally enforces certificate pins.
+///   and optionally enforces certificate pins, using the default profile
+///   over TLS 1.3 only.
 ///
 /// There is no third mode. Certificate verification is never disabled:
 /// a peer this client cannot verify against the configured trust fails
@@ -63,7 +64,9 @@ pub fn build_http_client(trust: &TrustSettings) -> Result<Client> {
 
     let (certs, pins) = load_ca_bundle(bundle_path, &trust.trusted_ca_sha256)?;
     let root_store = certs_to_root_store(&certs)?;
-    let mut config = ClientConfig::builder()
+    let mut config = ClientConfig::builder_with_provider(Arc::new(default_profile_provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .context("configuring the default TLS 1.3 client profile")?
         .with_root_certificates(root_store)
         .with_no_client_auth();
 
@@ -99,7 +102,9 @@ pub(crate) fn build_bootstrap_client_config(pins: &[String]) -> Result<ClientCon
         anyhow::bail!("trusted_ca_sha256 must not be empty for bootstrap TLS");
     }
 
-    let mut config = ClientConfig::builder()
+    let mut config = ClientConfig::builder_with_provider(Arc::new(default_profile_provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .context("configuring the default TLS 1.3 client profile")?
         .with_root_certificates(rustls::RootCertStore::empty())
         .with_no_client_auth();
     config
@@ -150,7 +155,9 @@ pub fn build_client_config_from_pem(pem_content: &str, pins: &[String]) -> Resul
     let certs = parse_pem_to_cert_list(pem_content.as_bytes())?;
     let root_store = certs_to_root_store(&certs)?;
     let pin_set: HashSet<String> = pins.iter().map(|p| p.to_ascii_lowercase()).collect();
-    let mut cfg = ClientConfig::builder()
+    let mut cfg = ClientConfig::builder_with_provider(Arc::new(default_profile_provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .context("configuring the default TLS 1.3 client profile")?
         .with_root_certificates(root_store)
         .with_no_client_auth();
     if !pin_set.is_empty() {
@@ -165,10 +172,8 @@ pub fn build_client_config_from_pem(pem_content: &str, pins: &[String]) -> Resul
 ///
 /// Every certificate in the bundle is a trust anchor and nothing else
 /// is, and the server is checked by rustls's standard verifier, as in
-/// [`build_client_config_from_pem`] without pins. That builder also
-/// accepts TLS 1.2, where the hybrid post-quantum key exchange the
-/// process-default provider prefers cannot be negotiated; this one
-/// refuses a server that does not offer TLS 1.3.
+/// [`build_client_config_from_pem`] without pins. Both builders offer only
+/// X25519MLKEM768 over TLS 1.3, independently of the process-default provider.
 ///
 /// # Errors
 ///
@@ -178,7 +183,9 @@ pub(crate) fn build_tls13_client_config_from_pem(pem_content: &str) -> Result<Cl
     let certs = parse_pem_to_cert_list(pem_content.as_bytes())?;
     let root_store = certs_to_root_store(&certs)?;
     Ok(
-        ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+        ClientConfig::builder_with_provider(Arc::new(default_profile_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .context("configuring the default TLS 1.3 client profile")?
             .with_root_certificates(root_store)
             .with_no_client_auth(),
     )
@@ -193,7 +200,8 @@ pub(crate) fn build_tls13_client_config_from_pem(pem_content: &str) -> Result<Cl
 /// `<secrets_dir>/certs/`: the local step-ca-signed `OpenBao` cert
 /// verifies via the appended PEM, while an externally-managed
 /// (publicly-trusted) HTTPS endpoint reachable from the same code path
-/// keeps verifying via the webpki roots.  Replacing the default trust
+/// keeps verifying via the webpki roots, but must also accept
+/// X25519MLKEM768 over TLS 1.3. Replacing the default trust
 /// store with the local PEM alone — as the original `with_pem_trust`
 /// path did — would regress any public-CA HTTPS `OpenBao` URL into an
 /// `UnknownIssuer` failure once `root_ca.crt` exists on disk.
@@ -205,7 +213,9 @@ pub(crate) fn build_tls13_client_config_from_pem(pem_content: &str) -> Result<Cl
 pub fn build_http_client_with_local_and_webpki_roots(pem_content: &str) -> Result<Client> {
     install_crypto_provider();
     let root_store = build_local_plus_webpki_root_store(pem_content)?;
-    let config = ClientConfig::builder()
+    let config = ClientConfig::builder_with_provider(Arc::new(default_profile_provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .context("configuring the default TLS 1.3 client profile")?
         .with_root_certificates(root_store)
         .with_no_client_auth();
     Client::builder()
@@ -245,7 +255,9 @@ pub fn build_http_client_with_identity(
     let root_store = certs_to_root_store(&parse_pem_to_cert_list(ca_pem.as_bytes())?)?;
     let chain = parse_pem_to_cert_list(cert_pem.as_bytes())?;
     let key = parse_pem_private_key(key_pem)?;
-    let config = ClientConfig::builder()
+    let config = ClientConfig::builder_with_provider(Arc::new(default_profile_provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .context("configuring the default TLS 1.3 client profile")?
         .with_root_certificates(root_store)
         .with_client_auth_cert(chain, key)
         .context("Failed to configure the client certificate")?;
@@ -269,11 +281,11 @@ fn parse_pem_private_key(key_pem: &str) -> Result<rustls::pki_types::PrivateKeyD
         .ok_or_else(|| anyhow::anyhow!("the client private key PEM contained no private key"))
 }
 
-/// Returns the default-profile provider for bootroot's TLS servers.
+/// Returns the default-profile provider for bootroot's TLS servers and internal clients.
 ///
 /// Restricts aws-lc-rs to the hybrid post-quantum group and TLS 1.3 cipher
-/// suites, keeping every other field unchanged. Server configurations use
-/// this explicitly, independently of the process-default provider.
+/// suites, keeping every other field unchanged. Servers and internal clients
+/// use this explicitly, independently of the process-default provider.
 #[must_use]
 pub fn default_profile_provider() -> rustls::crypto::CryptoProvider {
     let base = rustls::crypto::aws_lc_rs::default_provider();
@@ -424,9 +436,12 @@ fn build_pinned_root_verifier(
     if root_store.is_empty() {
         return Ok(None);
     }
-    let verifier: Arc<dyn ServerCertVerifier> = WebPkiServerVerifier::builder(Arc::new(root_store))
-        .build()
-        .context("Failed to build TLS verifier")?;
+    let verifier: Arc<dyn ServerCertVerifier> = WebPkiServerVerifier::builder_with_provider(
+        Arc::new(root_store),
+        Arc::new(default_profile_provider()),
+    )
+    .build()
+    .context("Failed to build TLS verifier")?;
     Ok(Some(verifier))
 }
 
@@ -563,7 +578,11 @@ impl BootstrapPinnedCertVerifier {
         if roots.is_empty() {
             return None;
         }
-        let Ok(verifier) = WebPkiServerVerifier::builder(Arc::new(roots)).build() else {
+        let Ok(verifier) = WebPkiServerVerifier::builder_with_provider(
+            Arc::new(roots),
+            Arc::new(default_profile_provider()),
+        )
+        .build() else {
             return Some(false);
         };
         Some(
@@ -1198,32 +1217,56 @@ mod tests {
         assert!(build_http_client_with_local_and_webpki_roots(&pem).is_ok());
     }
 
-    /// The process-default provider every bootroot TLS client is built
-    /// from, and a configuration built from it, offer the hybrid
-    /// post-quantum key exchange first.
     #[test]
-    fn client_configurations_offer_x25519mlkem768_first() {
-        install_crypto_provider();
-        let provider =
-            rustls::crypto::CryptoProvider::get_default().expect("an installed default provider");
-        assert_eq!(
-            provider.kx_groups[0].name(),
-            rustls::NamedGroup::X25519MLKEM768
-        );
-        let config = build_client_config_from_pem(&generate_ca_pem(), &[]).expect("client config");
-        assert_eq!(
-            config.crypto_provider().kx_groups[0].name(),
-            rustls::NamedGroup::X25519MLKEM768
-        );
-        let config = build_tls13_client_config_from_pem(&generate_ca_pem()).expect("client config");
-        assert_eq!(
-            config.crypto_provider().kx_groups[0].name(),
-            rustls::NamedGroup::X25519MLKEM768
-        );
+    fn internal_client_configurations_use_the_default_profile() {
+        let pem = generate_ca_pem();
+        let pins = ca_bundle_fingerprints(&pem).expect("pins");
+        for config in [
+            build_client_config_from_pem(&pem, &[]).expect("bundle config"),
+            build_client_config_from_pem(&pem, &pins).expect("pinned bundle config"),
+            build_tls13_client_config_from_pem(&pem).expect("database config"),
+            build_bootstrap_client_config(&pins).expect("bootstrap config"),
+        ] {
+            assert_eq!(
+                config
+                    .crypto_provider()
+                    .kx_groups
+                    .iter()
+                    .map(|g| g.name())
+                    .collect::<Vec<_>>(),
+                [rustls::NamedGroup::X25519MLKEM768]
+            );
+        }
+    }
+
+    #[test]
+    fn internal_clients_ignore_a_classical_process_default() {
+        const CHILD: &str = "BOOTROOT_TEST_CLASSICAL_PROVIDER";
+        const TEST: &str = "tls::tests::internal_clients_ignore_a_classical_process_default";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args(["--exact", TEST, "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .expect("child test");
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        }
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519];
+        provider.install_default().expect("fresh child process");
+        internal_client_configurations_use_the_default_profile();
+        internal_bundle_and_bootstrap_configs_require_hybrid_tls13();
+        internal_http_clients_require_hybrid_tls13();
     }
 
     /// The name the test servers below present a certificate for.
-    const HANDSHAKE_SERVER_NAME: &str = "postgres";
+    const HANDSHAKE_SERVER_NAME: &str = "localhost";
 
     /// Returns a CA's PEM and a server configuration that presents a leaf
     /// the CA issued for [`HANDSHAKE_SERVER_NAME`] and speaks only
@@ -1245,7 +1288,10 @@ mod tests {
         let server = rustls::ServerConfig::builder_with_protocol_versions(versions)
             .with_no_client_auth()
             .with_single_cert(
-                vec![CertificateDer::from(leaf.der().to_vec())],
+                vec![
+                    CertificateDer::from(leaf.der().to_vec()),
+                    CertificateDer::from(ca.der().to_vec()),
+                ],
                 rustls::pki_types::PrivatePkcs8KeyDer::from(leaf_key.serialize_der()).into(),
             )
             .expect("server config");
@@ -1284,6 +1330,13 @@ mod tests {
             client.process_new_packets()?;
             assert!(client_sent || server_sent, "handshake stalled");
         }
+        assert_eq!(
+            client
+                .negotiated_key_exchange_group()
+                .expect("negotiated group")
+                .name(),
+            rustls::NamedGroup::X25519MLKEM768
+        );
         Ok(client
             .protocol_version()
             .expect("a completed handshake has a version"))
@@ -1302,14 +1355,253 @@ mod tests {
     #[test]
     fn tls13_client_config_refuses_a_tls12_only_server() {
         let (ca_pem, server) = server_config_speaking(&[&rustls::version::TLS12]);
-        // The general builder would settle on TLS 1.2 with this server.
         let general = build_client_config_from_pem(&ca_pem, &[]).expect("client config");
-        assert_eq!(
-            handshake(general, server.clone()).expect("TLS 1.2 handshake"),
-            rustls::ProtocolVersion::TLSv1_2
-        );
+        handshake(general, server.clone()).expect_err("the bundle client refuses TLS 1.2");
         let client = build_tls13_client_config_from_pem(&ca_pem).expect("client config");
         handshake(client, server).expect_err("a TLS 1.2-only server must be refused");
+    }
+    fn restrict_server(
+        server: &mut rustls::ServerConfig,
+        group: &'static dyn rustls::crypto::SupportedKxGroup,
+        versions: &[&'static rustls::SupportedProtocolVersion],
+    ) {
+        // Reuse the certificate resolver while varying only the server's TLS profile.
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.kx_groups = vec![group];
+        *server = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(versions)
+            .expect("server versions")
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::clone(&server.cert_resolver));
+    }
+
+    #[test]
+    fn internal_bundle_and_bootstrap_configs_require_hybrid_tls13() {
+        for mode in 0..3 {
+            let versions = if mode == 2 {
+                &rustls::version::TLS12
+            } else {
+                &rustls::version::TLS13
+            };
+            let group = if mode == 0 {
+                rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768
+            } else {
+                rustls::crypto::aws_lc_rs::kx_group::X25519
+            };
+            let (pem, mut server) = server_config_speaking(&[versions]);
+            restrict_server(&mut server, group, &[versions]);
+            let pins = ca_bundle_fingerprints(&pem).expect("pins");
+            for client in [
+                build_client_config_from_pem(&pem, &[]).expect("bundle"),
+                build_client_config_from_pem(&pem, &pins).expect("pinned bundle"),
+                build_tls13_client_config_from_pem(&pem).expect("database"),
+                build_bootstrap_client_config(&pins).expect("bootstrap"),
+            ] {
+                let result = handshake(client, server.clone());
+                assert_eq!(result.is_ok(), mode == 0, "mode {mode}: {result:?}");
+            }
+        }
+    }
+
+    async fn serve_once(
+        config: rustls::ServerConfig,
+    ) -> (u16, tokio::task::JoinHandle<Option<rustls::NamedGroup>>) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        let task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept");
+            let Ok(mut tls) = tokio_rustls::TlsAcceptor::from(Arc::new(config))
+                .accept(stream)
+                .await
+            else {
+                return None;
+            };
+            let group = tls
+                .get_ref()
+                .1
+                .negotiated_key_exchange_group()
+                .expect("group")
+                .name();
+            let mut request = [0; 8192];
+            let _ = tls.read(&mut request).await;
+            let _ = tls
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await;
+            let _ = tls.shutdown().await;
+            Some(group)
+        });
+        (port, task)
+    }
+
+    #[tokio::test]
+    async fn internal_http_clients_require_hybrid_tls13() {
+        use crate::openbao::OpenBaoClient;
+        for mode in 0..3 {
+            let version = if mode == 2 {
+                &rustls::version::TLS12
+            } else {
+                &rustls::version::TLS13
+            };
+            let (pem, mut server) = server_config_speaking(&[version]);
+            restrict_server(
+                &mut server,
+                if mode == 0 {
+                    rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768
+                } else {
+                    rustls::crypto::aws_lc_rs::kx_group::X25519
+                },
+                &[version],
+            );
+            let dir = tempfile::tempdir().expect("tempdir");
+            let certs = dir.path().join("certs");
+            std::fs::create_dir(&certs).expect("certs directory");
+            let bundle = certs.join("root_ca.crt");
+            std::fs::write(&bundle, &pem).expect("CA bundle");
+            let pins = ca_bundle_fingerprints(&pem).expect("pins");
+            let identity_key = KeyPair::generate().expect("identity key");
+            let identity = CertificateParams::new(vec!["client".to_string()])
+                .expect("params")
+                .self_signed(&identity_key)
+                .expect("identity");
+            let mut clients = vec![
+                build_http_client_from_pem(&pem, &[]).expect("PEM client"),
+                build_http_client_from_pem(&pem, &pins).expect("pinned PEM client"),
+                build_http_client_with_local_and_webpki_roots(&pem).expect("union client"),
+                build_http_client_with_identity(
+                    &pem,
+                    &identity.pem(),
+                    &identity_key.serialize_pem(),
+                )
+                .expect("identity client"),
+            ];
+            for trusted_ca_sha256 in [Vec::new(), pins.clone()] {
+                clients.push(
+                    build_http_client(&TrustSettings {
+                        ca_bundle_path: Some(bundle.clone()),
+                        trusted_ca_sha256,
+                    })
+                    .expect("file bundle client"),
+                );
+            }
+            for client in clients {
+                let (port, task) = serve_once(server.clone()).await;
+                let response = client.get(format!("https://localhost:{port}")).send().await;
+                assert_eq!(response.is_ok(), mode == 0, "mode {mode}: {response:?}");
+                assert_eq!(
+                    task.await.expect("server task"),
+                    if mode == 0 {
+                        Some(rustls::NamedGroup::X25519MLKEM768)
+                    } else {
+                        None
+                    }
+                );
+            }
+            for local in [false, true] {
+                let (port, task) = serve_once(server.clone()).await;
+                let url = format!("https://localhost:{port}");
+                let client = if local {
+                    OpenBaoClient::with_local_trust(&url, dir.path())
+                } else {
+                    OpenBaoClient::with_pem_trust(&url, &pem, &pins)
+                }
+                .expect("OpenBao client");
+                let response = client.health_check().await;
+                assert_eq!(response.is_ok(), mode == 0, "mode {mode}: {response:?}");
+                assert_eq!(
+                    task.await.expect("server task"),
+                    if mode == 0 {
+                        Some(rustls::NamedGroup::X25519MLKEM768)
+                    } else {
+                        None
+                    }
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn local_trust_keeps_http_plaintext_even_with_a_bundle() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::path("/v1/sys/health"))
+            .respond_with(wiremock::ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let certs = dir.path().join("certs");
+        std::fs::create_dir(&certs).expect("certs");
+        std::fs::write(certs.join("root_ca.crt"), "not a certificate").expect("bundle");
+        crate::openbao::OpenBaoClient::with_local_trust(&server.uri(), dir.path())
+            .expect("HTTP does not read TLS trust")
+            .health_check()
+            .await
+            .expect("HTTP health check");
+    }
+
+    #[tokio::test]
+    async fn external_clients_offer_the_process_default_groups() {
+        use tokio::io::AsyncReadExt as _;
+
+        use crate::openbao::OpenBaoClient;
+        install_crypto_provider();
+        let expected = rustls::crypto::CryptoProvider::get_default()
+            .expect("default")
+            .kx_groups
+            .iter()
+            .map(|g| g.name())
+            .collect::<Vec<_>>();
+        assert!(expected.contains(&rustls::NamedGroup::X25519));
+        let dir = tempfile::tempdir().expect("tempdir");
+        for kind in 0..3 {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind");
+            let port = listener.local_addr().expect("address").port();
+            let task = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.expect("accept");
+                let mut acceptor = rustls::server::Acceptor::default();
+                loop {
+                    let mut buffer = [0; 8192];
+                    let size = stream.read(&mut buffer).await.expect("ClientHello");
+                    assert_ne!(size, 0, "client closed before ClientHello");
+                    acceptor
+                        .read_tls(&mut &buffer[..size])
+                        .expect("read records");
+                    if let Some(accepted) = acceptor.accept().expect("accept ClientHello") {
+                        return accepted
+                            .client_hello()
+                            .named_groups()
+                            .expect("groups")
+                            .to_vec();
+                    }
+                }
+            });
+            let url = format!("https://localhost:{port}");
+            match kind {
+                0 => {
+                    let _ = build_http_client(&TrustSettings::default())
+                        .expect("public roots")
+                        .get(&url)
+                        .send()
+                        .await;
+                }
+                1 => {
+                    let _ = OpenBaoClient::new(&url)
+                        .expect("OpenBao")
+                        .health_check()
+                        .await;
+                }
+                _ => {
+                    let _ = OpenBaoClient::with_local_trust(&url, dir.path())
+                        .expect("no bundle")
+                        .health_check()
+                        .await;
+                }
+            }
+            assert_eq!(task.await.expect("hello task"), expected);
+        }
     }
 }
 

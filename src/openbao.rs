@@ -368,7 +368,8 @@ impl OpenBaoClient {
     /// The local PEM is *appended* to the webpki root store rather than
     /// replacing it, so an externally-managed (publicly-trusted) HTTPS
     /// `OpenBao` URL keeps verifying against the public CA even after
-    /// `init` has populated `<secrets_dir>/certs/`.  An earlier revision
+    /// `init` has populated `<secrets_dir>/certs/`. Such a server must also
+    /// accept X25519MLKEM768 over TLS 1.3. An earlier revision
     /// of this constructor swapped the trust store to PEM-only and
     /// regressed that path into `UnknownIssuer` once `root_ca.crt`
     /// existed.

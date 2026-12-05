@@ -462,6 +462,16 @@ Registrar endpoint could not complete a TLS handshake: peer is incompatible: NoK
 
 step-ca도 TLS 1.3만 받으므로 TLS 1.2만 제시하는 ACME 클라이언트는 거부됩니다.
 step-ca에는 키 교환 그룹 설정이 없어 TLS 1.3의 classical X25519는 계속 받습니다.
+bootroot 자체 클라이언트는 step-ca에 X25519MLKEM768만 제시하므로 이 그룹으로
+연결합니다.
+
+배포의 CA 번들이나 핀을 신뢰하는 모든 bootroot 클라이언트는 TLS 1.3에서
+X25519MLKEM768만 제시합니다. `with_local_trust`가 로컬 번들을 찾은 경우에는
+공개 CA가 서명한 OpenBao도 이 프로필을 지원해야 합니다. 사용자 지정 번들로
+신뢰하는 TLS 프록시에도 같은 조건이 적용됩니다. 공개 루트만 신뢰하는 외부
+클라이언트는 라이브러리 기본값을 유지합니다. `trust.ca_bundle_path`가 없는
+공개 ACME 클라이언트, `OpenBaoClient::new`, 로컬 번들이 없는
+`OpenBaoClient::with_local_trust`가 해당합니다. 평문 HTTP는 바뀌지 않습니다.
 
 해결 방법은 이 그룹을 제시하는 클라이언트를 쓰는 것입니다. 이번 릴리스의
 bootroot 바이너리, OpenSSL 3.5 이상이나 Go 1.24 이상으로 만든 도구가 해당합니다.
