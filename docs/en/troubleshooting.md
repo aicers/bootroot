@@ -432,12 +432,12 @@ certificate lifetime (24 hours by default) of the upgrade and the same
 command migrates it. See
 [The bootroot-internal credential](operations.md#the-bootroot-internal-credential).
 
-## A client is refused by OpenBao or the HTTP-01 admin API
+## A client is refused by OpenBao, the HTTP-01 admin API or the registrar endpoint
 
-OpenBao's TLS listener and the HTTP-01 responder's admin API, when it serves
-TLS, accept only TLS 1.3 with the hybrid post-quantum key exchange
-X25519MLKEM768. A client that does not offer that group, or offers only TLS
-1.2, is refused at the handshake.
+OpenBao's TLS listener, the HTTP-01 responder's admin API when it serves
+TLS, and the registrar endpoint accept only TLS 1.3 with the hybrid
+post-quantum key exchange X25519MLKEM768. A client that does not offer that
+group, or offers only TLS 1.2, is refused at the handshake.
 
 The responder logs each refusal at WARN in its container log, with the client's
 address in `peer`:
@@ -455,9 +455,22 @@ than in bootroot's wording:
 http: TLS handshake error from <client address>: ...
 ```
 
+The registrar endpoint logs each handshake refusal at WARN in the agent's
+log. The same line carries the connection id, peer uid and peer pid:
+
+<!-- markdownlint-disable MD013 -->
+```text
+Registrar endpoint could not complete a TLS handshake: peer is incompatible: NoKxGroupsInCommon connection=<id> peer_uid=<uid> peer_pid=<pid> reason=handshake-failed
+```
+<!-- markdownlint-enable MD013 -->
+
+step-ca also accepts only TLS 1.3: an ACME client offering only TLS 1.2 is
+refused. step-ca has no key-exchange group setting, so it still accepts
+classical X25519 over TLS 1.3.
+
 The remedy is a client that offers the group: bootroot's binaries of this
 release, or a tool built on OpenSSL 3.5 or later or Go 1.24 or later. To check
-what a host's OpenSSL can do against either listener, run:
+what a host's OpenSSL can do against OpenBao or the HTTP-01 admin API, run:
 
 ```bash
 openssl s_client -connect <host>:<port> -tls1_3 -groups X25519MLKEM768

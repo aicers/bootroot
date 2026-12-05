@@ -14,7 +14,7 @@ set -euo pipefail
 # TLS verification failed there, which is a hard stop for every off-host
 # consumer installed through the remote-bootstrap path.
 #
-# Two scenarios, each against its own stack:
+# Scenarios A and B each use their own stack:
 #
 #   scenario-a  fresh path — `infra install --stepca-bind <ip>:9000`
 #               then `bootroot init` on an empty workspace
@@ -25,6 +25,9 @@ set -euo pipefail
 #               `metricsAddress` is stripped and step-ca restarted
 #               without it, then `init` runs with `dnsNames` already
 #               settled, so nothing but the metrics address moves
+#   scenario-d  TLS-only upgrade — on the same stack, restore a minimum
+#               of 1.2, verify TLS 1.2 works, then re-init and verify
+#               only TLS 1.3 works, including after a sidecar render
 #
 # Scenarios A and B assert the same three contracts against the running
 # step-ca:
@@ -124,6 +127,7 @@ CURRENT_PHASE="startup"
 # 5432 (CI runners free that port before the matrix) so pin it
 # explicitly here to keep compose port mapping aligned with admin
 # probes and the host-side admin DSN.
+export OPENBAO_HOST_PORT="${OPENBAO_HOST_PORT:-8200}"
 export POSTGRES_HOST_PORT="${POSTGRES_HOST_PORT:-5432}"
 export POSTGRES_HOST="127.0.0.1"
 export POSTGRES_PORT="$POSTGRES_HOST_PORT"
@@ -285,7 +289,7 @@ capture_artifacts() {
   compose ps >"$ARTIFACT_DIR/compose-ps.log" 2>&1 || true
   compose logs --no-color >"$ARTIFACT_DIR/compose-logs.log" 2>&1 || true
   if [ -f "$SECRETS_DIR/config/ca.json" ]; then
-    jq -c '{dnsNames, metricsAddress}' "$SECRETS_DIR/config/ca.json" \
+    jq -c '{dnsNames, metricsAddress, tls}' "$SECRETS_DIR/config/ca.json" \
       >"$ARTIFACT_DIR/ca-json-dns-names.log" 2>&1 || true
   fi
 }
@@ -413,7 +417,7 @@ assert_acme_directory_reachable() {
   local out="$ARTIFACT_DIR/acme-directory-${label}.json"
   local attempt
   for attempt in $(seq 1 "$STEPCA_READY_ATTEMPTS"); do
-    if curl --cacert "$bundle" -fsS -m 10 \
+    if curl --cacert "$bundle" --tlsv1.3 --tls-max 1.3 -fsS -m 10 \
         "https://${STEPCA_BIND_ADDR}/acme/acme/directory" >"$out" 2>>"$RUN_LOG"; then
       if jq -e '.newNonce' "$out" >/dev/null 2>&1; then
         return 0
@@ -422,6 +426,34 @@ assert_acme_directory_reachable() {
     sleep "$STEPCA_READY_DELAY_SECS"
   done
   fail "[$label] curl --cacert could not fetch https://${STEPCA_BIND_ADDR}/acme/acme/directory (see $out)"
+}
+
+# The minimum is numeric in both co-owned files. Check the template by
+# replacing its database directive before parsing it, just as the agent does.
+assert_stepca_tls_profile() {
+  local label="$1"
+  local bundle="$2"
+  python3 - "$SECRETS_DIR/config/ca.json" "$SECRETS_DIR/templates/ca.json.ctmpl" <<'PYTLS' \
+    || fail "[$label] ca.json or ca.json.ctmpl has the wrong TLS minimum"
+import json
+import re
+import sys
+from pathlib import Path
+
+for name in sys.argv[1:]:
+    raw = Path(name).read_text()
+    raw = re.sub(r'{{ with secret .*?{{ end }}', 'dsn', raw)
+    value = json.loads(raw)["tls"]["minVersion"]
+    assert type(value) is float and value == 1.3, (name, value)
+PYTLS
+  assert_acme_directory_reachable "$label" "$bundle"
+  local out="$ARTIFACT_DIR/tls12-refused-${label}.log"
+  if openssl s_client -connect "$STEPCA_BIND_ADDR" -tls1_2 \
+      -CAfile "$bundle" -verify_return_error </dev/null >"$out" 2>&1; then
+    fail "[$label] step-ca accepted TLS 1.2"
+  fi
+  grep -qi 'alert protocol version' "$out" \
+    || fail "[$label] expected a TLS protocol-version refusal (see $out)"
 }
 
 # `ca.json` is co-owned: bootroot writes it during `init`, and the
@@ -614,6 +646,7 @@ assert_ca_json_dns_names_stable() {
   # template and restarting the sidecar would look correct until the
   # next render took the listener away again (issue #864).
   assert_ca_json_metrics_address "$label"
+  assert_stepca_tls_profile "$label" "$SECRETS_DIR/certs/root_ca.crt"
 }
 
 snapshot_ca_fingerprints() {
@@ -655,7 +688,7 @@ run_first_init() {
   local summary_json="$1"
   local raw_log="$2"
   wait_for_postgres_admin
-  wait_for_openbao_listening "http://127.0.0.1:8200"
+  wait_for_openbao_listening "http://127.0.0.1:${OPENBAO_HOST_PORT}"
   # `infra install` writes state.json (to record the bind intent) before
   # init runs, so init's overwrite-state prompt fires; ca.json and
   # password.txt prompt too on a rerun, and `db-provision` adds its own
@@ -676,7 +709,7 @@ run_first_init() {
     --confirm-db-provision \
     --db-user "step" \
     --db-name "stepca" \
-    --responder-url "http://localhost:8080" \
+    --responder-url "http://localhost:${HTTP01_ADMIN_HOST_PORT:-8080}" \
     --skip responder-check </dev/null >"$raw_log" 2>&1; then
     {
       echo "bootroot init failed (raw tail):"
@@ -705,7 +738,7 @@ run_second_init() {
   [ -n "$db_dsn" ] || fail "failed to parse db.dataSource from ca.json"
 
   wait_for_postgres_admin
-  wait_for_openbao_listening "http://127.0.0.1:8200"
+  wait_for_openbao_listening "http://127.0.0.1:${OPENBAO_HOST_PORT}"
   # `db-provision` is off here, so `--confirm-db-provision` is
   # deliberately not passed: the three overwrite flags are enough to run
   # with stdin closed, which also shows the confirmation flag is
@@ -725,7 +758,7 @@ run_second_init() {
     --overwrite-password \
     --overwrite-ca-json \
     --overwrite-state \
-    --responder-url "http://localhost:8080" \
+    --responder-url "http://localhost:${HTTP01_ADMIN_HOST_PORT:-8080}" \
     --skip responder-check </dev/null >"$raw_log" 2>&1; then
     {
       echo "second bootroot init failed (raw tail):"
@@ -762,6 +795,7 @@ scenario_a_fresh_install_with_bind() {
     "localhost" "bootroot-ca" "stepca.internal" "$STEPCA_BIND_HOST"
   # A fresh `init` configures the metrics listener too: `step ca init`
   # emits no `metricsAddress`, so this is the reconciliation's work.
+  assert_stepca_tls_profile "scenario-a" "$SECRETS_DIR/certs/root_ca.crt"
   assert_ca_json_metrics_address "scenario-a"
   assert_stepca_metrics_endpoint "scenario-a"
   assert_stepca_ip_san "scenario-a"
@@ -817,6 +851,7 @@ scenario_b_repair_initialized_ca() {
   assert_ca_fingerprints_unchanged "scenario-b"
   assert_ca_json_dns_names "scenario-b-repaired" \
     "localhost" "bootroot-ca" "stepca.internal" "$STEPCA_BIND_HOST"
+  assert_stepca_tls_profile "scenario-b" "$SNAPSHOT_DIR/scenario-b/ca-bundle.pem"
   assert_ca_json_metrics_address "scenario-b-repaired"
   assert_stepca_metrics_endpoint "scenario-b"
   assert_stepca_ip_san "scenario-b"
@@ -899,6 +934,38 @@ scenario_c_metrics_only_upgrade() {
     "localhost" "bootroot-ca" "stepca.internal" "$STEPCA_BIND_HOST"
 }
 
+# Isolates the TLS-only reload gate: no other managed key changes, and
+# nothing outside init restarts step-ca after the upgrade.
+scenario_d_tls_only_upgrade() {
+  log_phase "scenario-d-restore-tls12"
+  snapshot_ca_fingerprints "scenario-d"
+  local agent_container
+  agent_container="$(stepca_agent_container)"
+  docker stop "$agent_container" >>"$RUN_LOG" 2>&1
+  local ca_json="$SECRETS_DIR/config/ca.json"
+  local restored="$ARTIFACT_DIR/ca-json-scenario-d-tls12.json"
+  jq '.tls.minVersion = 1.2' "$ca_json" >"$restored"
+  cp "$restored" "$ca_json"
+  compose restart step-ca >>"$RUN_LOG" 2>&1
+  wait_for_stepca_tls "$STEPCA_BIND_ADDR"
+  curl --cacert "$SNAPSHOT_DIR/scenario-d/ca-bundle.pem" \
+    --tlsv1.2 --tls-max 1.2 -fsS -m 10 \
+    "https://${STEPCA_BIND_ADDR}/acme/acme/directory" \
+    >"$ARTIFACT_DIR/acme-directory-scenario-d-tls12.json" 2>>"$RUN_LOG" \
+    || fail "[scenario-d] TLS 1.2 baseline did not serve the ACME directory"
+  jq -e '.newNonce' "$ARTIFACT_DIR/acme-directory-scenario-d-tls12.json" >/dev/null
+
+  log_phase "scenario-d-init-upgrade"
+  run_second_init "$ARTIFACT_DIR/init-summary-c.json" \
+    "$ARTIFACT_DIR/init-summary-d.json" "$ARTIFACT_DIR/init-d.raw.log"
+  log_phase "scenario-d-assert"
+  assert_ca_fingerprints_unchanged "scenario-d"
+  assert_stepca_tls_profile "scenario-d" "$SNAPSHOT_DIR/scenario-d/ca-bundle.pem"
+  log_phase "scenario-d-assert-stable"
+  assert_ca_json_dns_names_stable "scenario-d-stable" \
+    "localhost" "bootroot-ca" "stepca.internal" "$STEPCA_BIND_HOST"
+}
+
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
@@ -933,6 +1000,7 @@ main() {
   # it exercises only exists on a CA that is already initialized and
   # already carries the recorded bind, which is precisely what B leaves.
   scenario_c_metrics_only_upgrade
+  scenario_d_tls_only_upgrade
 
   log_phase "done"
 }

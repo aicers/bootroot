@@ -1201,6 +1201,8 @@ scripts/preflight/run-all.sh
   검사를 수행합니다. 매트릭스의 모든 단계가 같은 호스트에서 실행되기
   때문입니다. 하니스가 OpenBao의 TLS 리스너와 리스폰더 admin API에 호스트의
   `openssl`과 `curl`로 접속하므로, 이 도구들도 X25519MLKEM768을 제시해야
+  합니다(OpenSSL 3.5 이상). registrar 하니스는 호스트의 `python3` `ssl`
+  모듈로 registrar 엔드포인트에 접속하므로, 이 모듈도 같은 그룹을 제시해야
   합니다(OpenSSL 3.5 이상).
 
 ## init 자동화 입출력 규칙

@@ -2156,16 +2156,28 @@ fn registrar_client_config_on(
         .expect("a client configuration")
 }
 
-/// The events carrying the classical key exchange line.
-fn classical_key_exchange_warnings(logs: &CapturedLogs) -> Vec<CapturedEvent> {
-    logs.events()
+/// Asserts the single handshake-failure WARN identifies the local peer.
+fn assert_handshake_warning(logs: &CapturedLogs, error: &str) {
+    let warnings: Vec<_> = logs
+        .events()
         .into_iter()
-        .filter(|event| {
-            event
-                .message
-                .contains("negotiated a classical key exchange")
-        })
-        .collect()
+        .filter(|event| event.level == "WARN")
+        .collect();
+    let [warning] = warnings.as_slice() else {
+        panic!("expected exactly one WARN: {warnings:?}");
+    };
+    assert!(
+        warning
+            .message
+            .starts_with("Registrar endpoint could not complete a TLS handshake")
+    );
+    assert!(warning.message.contains(error), "{warning:?}");
+    assert_ne!(warning.field("connection"), "");
+    assert_eq!(
+        warning.field("peer_uid"),
+        current_effective_uid().to_string()
+    );
+    assert_eq!(warning.field("peer_pid"), std::process::id().to_string());
 }
 
 #[tokio::test]
@@ -2178,7 +2190,6 @@ async fn a_tls12_only_client_is_refused_at_the_handshake() {
             response: b"served".to_vec(),
         }),
     );
-
     let config = registrar_client_config_on(
         &harness.pki,
         rustls::crypto::aws_lc_rs::default_provider(),
@@ -2187,22 +2198,12 @@ async fn a_tls12_only_client_is_refused_at_the_handshake() {
     tls_connect(&harness.socket_path, config)
         .await
         .expect_err("the endpoint speaks TLS 1.3 only");
-
     running.stop().await;
-    assert!(
-        logs.events().iter().any(|event| event
-            .message
-            .starts_with("Registrar endpoint could not complete a TLS handshake")),
-        "{:?}",
-        logs.events()
-    );
-    assert!(classical_key_exchange_warnings(&logs).is_empty());
+    assert_handshake_warning(&logs, "Tls12NotOfferedOrEnabled");
 }
 
-/// The socket is local, so a classical TLS 1.3 client is still served; it
-/// leaves one line naming the group.
 #[tokio::test]
-async fn a_classical_tls13_client_is_served_and_logged_once() {
+async fn a_classical_tls13_client_is_refused_and_logged_once() {
     let (logs, _guard) = capture_logs();
     let harness = Harness::bind().expect("harness");
     let running = RunningEndpoint::start(
@@ -2211,7 +2212,6 @@ async fn a_classical_tls13_client_is_served_and_logged_once() {
             response: b"served".to_vec(),
         }),
     );
-
     let config = registrar_client_config_on(
         &harness.pki,
         rustls::crypto::CryptoProvider {
@@ -2220,61 +2220,58 @@ async fn a_classical_tls13_client_is_served_and_logged_once() {
         },
         &[&rustls::version::TLS13],
     );
-    let mut stream = tls_connect(&harness.socket_path, config)
+    tls_connect(&harness.socket_path, config)
         .await
-        .expect("the endpoint accepts a classical TLS 1.3 client");
-    stream
-        .write_all(&frame_of(b"mint", b""))
-        .await
-        .expect("write the request");
-    let served = read_response_frame(&mut stream).await;
-    assert!(
-        String::from_utf8_lossy(&served).starts_with("mint|"),
-        "{served:?}"
-    );
-
+        .expect_err("the endpoint refuses classical-only clients");
     running.stop().await;
-    let warnings = classical_key_exchange_warnings(&logs);
-    let [warning] = warnings.as_slice() else {
-        panic!("expected exactly one line: {warnings:?}");
-    };
-    assert_eq!(warning.level, "WARN");
-    assert_eq!(warning.field("group"), "X25519");
-    assert_ne!(warning.field("connection"), "");
+    assert_handshake_warning(&logs, "NoKxGroupsInCommon");
 }
 
-/// A client on the default group list negotiates the hybrid group and
-/// leaves no such line.
+/// Both the process-default and the hybrid-only client negotiate the
+/// hybrid group without a HelloRetryRequest or a warning.
 #[tokio::test]
-async fn a_default_client_negotiates_the_hybrid_group_without_a_warning() {
-    let (logs, _guard) = capture_logs();
-    let harness = Harness::bind().expect("harness");
-    let running = RunningEndpoint::start(
-        &harness.endpoint,
-        Arc::new(EchoHandler {
-            response: b"served".to_vec(),
-        }),
-    );
-
-    let mut stream = tls_connect(&harness.socket_path, harness.pki.registrar_client_config())
-        .await
-        .expect("handshake");
-    assert_eq!(
+async fn hybrid_and_default_clients_negotiate_without_a_retry_or_warning() {
+    for provider in [
+        crate::tls::default_profile_provider(),
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ] {
+        let (logs, _guard) = capture_logs();
+        let harness = Harness::bind().expect("harness");
+        let running = RunningEndpoint::start(
+            &harness.endpoint,
+            Arc::new(EchoHandler {
+                response: b"served".to_vec(),
+            }),
+        );
+        let config = registrar_client_config_on(&harness.pki, provider, &[&rustls::version::TLS13]);
+        let mut stream = tls_connect(&harness.socket_path, config)
+            .await
+            .expect("handshake");
+        assert_eq!(
+            stream
+                .get_ref()
+                .1
+                .negotiated_key_exchange_group()
+                .map(rustls::crypto::SupportedKxGroup::name),
+            Some(rustls::NamedGroup::X25519MLKEM768)
+        );
+        assert_eq!(
+            stream.get_ref().1.handshake_kind(),
+            Some(rustls::HandshakeKind::Full)
+        );
         stream
-            .get_ref()
-            .1
-            .negotiated_key_exchange_group()
-            .map(rustls::crypto::SupportedKxGroup::name),
-        Some(rustls::NamedGroup::X25519MLKEM768)
-    );
-    stream
-        .write_all(&frame_of(b"mint", b""))
-        .await
-        .expect("write the request");
-    read_response_frame(&mut stream).await;
-
-    running.stop().await;
-    assert!(classical_key_exchange_warnings(&logs).is_empty());
+            .write_all(&frame_of(b"mint", b""))
+            .await
+            .expect("write the request");
+        let served = read_response_frame(&mut stream).await;
+        assert!(String::from_utf8_lossy(&served).starts_with("mint|"));
+        running.stop().await;
+        assert!(
+            logs.events().iter().all(|event| event.level != "WARN"),
+            "{:?}",
+            logs.events()
+        );
+    }
 }
 
 /// The listener is held across a reload, so the next invocation resumes

@@ -540,6 +540,23 @@ Where the crate handles key material or secrets:
 - Commit messages: English.
 - GitHub issue and pull request bodies, and comments on them: English.
 
+## TLS key exchange settings
+
+1. `default_profile_provider` in `src/tls.rs` is the one definition of the
+   default profile: X25519MLKEM768 alone with TLS 1.3 cipher suites. Every
+   server bootroot runs uses it.
+2. Clients toward external services keep library defaults. bootroot's
+   clients are not yet split into internal and external clients; all still
+   use the process-default provider installed by `install_crypto_provider`.
+   The follow-up client split will apply the default profile internally.
+3. Remaining exception: step-ca has no key-exchange group setting and
+   still accepts clients offering only X25519. bootroot restricts it to
+   TLS 1.3 through `ca.json`. bootroot's clients toward it offer
+   X25519MLKEM768 first but keep the classical fallback until the client
+   split, after which they offer only X25519MLKEM768. If no step-ca release
+   adds key-exchange group configuration by 2027-06-30, re-decide the
+   exception: TLS termination in front of step-ca, or a patched image.
+
 ## Validation
 
 - CI (workflow `CI`, `.github/workflows/ci.yml`) runs on pull requests and
@@ -674,7 +691,8 @@ Where the crate handles key material or secrets:
     (`src/commands/reinit.rs`, `src/commands/clean.rs`), and the OpenBao
     bind they must preserve.
   - `stepca-san` (`run-stepca-san.sh`): `infra install --stepca-bind`, and
-    the `ca.json` keys `init` writes (`dnsNames`, `metricsAddress`) with
+    the `ca.json` keys `init` writes (`dnsNames`, `metricsAddress`,
+    `authority.policy`, `tls.minVersion`) with
     step-ca's OpenBao Agent template
     (`src/commands/init/steps/stepca_setup.rs`).
   - `openbao-tls-no-delta` (`run-openbao-tls-no-delta.sh`):
@@ -765,8 +783,9 @@ Where the crate handles key material or secrets:
     accounts with `useradd` and read owners and modes with GNU `stat` and
     `find`, so they are left to CI there too.
   - The host's TLS tools: the harnesses reach OpenBao's TLS listener and
-    the responder admin API with the host's `curl` and `openssl`, which
-    must offer X25519MLKEM768 (OpenSSL 3.5 or later, as on Ubuntu 26.04).
+    the responder admin API with the host's `curl` and `openssl`, and the
+    registrar endpoint with the host's `python3` `ssl` module. All must
+    offer X25519MLKEM768 (OpenSSL 3.5 or later, as on Ubuntu 26.04).
     Where they do not — an older OpenSSL, or LibreSSL as macOS ships —
     leave the arms that need them to CI.
   - The bind-host guard of `reinit-recovery`, `stepca-san`, the two
