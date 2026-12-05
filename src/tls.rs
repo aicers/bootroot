@@ -269,6 +269,27 @@ fn parse_pem_private_key(key_pem: &str) -> Result<rustls::pki_types::PrivateKeyD
         .ok_or_else(|| anyhow::anyhow!("the client private key PEM contained no private key"))
 }
 
+/// Returns the default-profile provider for bootroot's TLS servers.
+///
+/// Restricts aws-lc-rs to the hybrid post-quantum group and TLS 1.3 cipher
+/// suites, keeping every other field unchanged. Server configurations use
+/// this explicitly, independently of the process-default provider.
+#[must_use]
+pub fn default_profile_provider() -> rustls::crypto::CryptoProvider {
+    let base = rustls::crypto::aws_lc_rs::default_provider();
+    let cipher_suites = base
+        .cipher_suites
+        .iter()
+        .copied()
+        .filter(|suite| matches!(suite, rustls::SupportedCipherSuite::Tls13(_)))
+        .collect();
+    rustls::crypto::CryptoProvider {
+        kx_groups: vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768],
+        cipher_suites,
+        ..base
+    }
+}
+
 /// Installs aws-lc-rs as the process-default rustls `CryptoProvider`.
 ///
 /// A provider that is already installed is kept: the call is idempotent,
@@ -1289,5 +1310,36 @@ mod tests {
         );
         let client = build_tls13_client_config_from_pem(&ca_pem).expect("client config");
         handshake(client, server).expect_err("a TLS 1.2-only server must be refused");
+    }
+}
+
+#[cfg(test)]
+mod default_profile_tests {
+    use super::*;
+
+    #[test]
+    fn default_profile_provider_holds_only_the_hybrid_group_and_tls13_suites() {
+        let provider = default_profile_provider();
+
+        let groups: Vec<_> = provider
+            .kx_groups
+            .iter()
+            .map(|group| group.name())
+            .collect();
+        assert_eq!(groups, [rustls::NamedGroup::X25519MLKEM768]);
+
+        let base_tls13_suites: Vec<_> = rustls::crypto::aws_lc_rs::default_provider()
+            .cipher_suites
+            .into_iter()
+            .filter(|suite| matches!(suite, rustls::SupportedCipherSuite::Tls13(_)))
+            .map(|suite| suite.suite())
+            .collect();
+        let suites: Vec<_> = provider
+            .cipher_suites
+            .iter()
+            .map(rustls::SupportedCipherSuite::suite)
+            .collect();
+        assert_ne!(suites, []);
+        assert_eq!(suites, base_tls13_suites);
     }
 }

@@ -26,6 +26,10 @@ mod unix_integration {
         "scenario-c-init-upgrade",
         "scenario-c-assert",
         "scenario-c-assert-stable",
+        "scenario-d-restore-tls12",
+        "scenario-d-init-upgrade",
+        "scenario-d-assert",
+        "scenario-d-assert-stable",
     ];
 
     fn assert_phases_logged(artifact_dir: &Path) -> Result<()> {
@@ -121,7 +125,13 @@ mod unix_integration {
     }
 
     fn assert_acme_directories(artifact_dir: &Path) -> Result<()> {
-        for label in ["scenario-a", "scenario-b", "scenario-c"] {
+        for label in [
+            "scenario-a",
+            "scenario-b",
+            "scenario-c",
+            "scenario-d",
+            "scenario-d-tls12",
+        ] {
             let directory = artifact_dir.join(format!("acme-directory-{label}.json"));
             assert!(
                 directory.exists(),
@@ -166,6 +176,9 @@ mod unix_integration {
     /// back without the CA material being replaced.  The first two
     /// scenarios both change the name set, so neither can tell that gate
     /// from the one beside it.
+    /// A fourth scenario isolates a TLS-minimum-only upgrade, proving the
+    /// running CA refuses TLS 1.2 and serves TLS 1.3 after init and after
+    /// a sidecar render.
     #[test]
     #[ignore = "Requires local Docker and a non-loopback bind host for step-ca SAN validation"]
     fn docker_stepca_san_bind_and_repair() -> Result<()> {
@@ -197,6 +210,20 @@ mod unix_integration {
         assert_metrics_dumps(&artifact_dir)?;
         assert_prometheus_reports_stepca_up(&artifact_dir)?;
         assert_acme_directories(&artifact_dir)?;
+        for label in [
+            "scenario-a",
+            "scenario-b",
+            "scenario-d",
+            "scenario-d-stable",
+        ] {
+            let refusal = artifact_dir.join(format!("tls12-refused-{label}.log"));
+            let body = std::fs::read_to_string(&refusal)
+                .with_context(|| format!("reading TLS 1.2 refusal for {label}"))?;
+            assert!(
+                body.to_ascii_lowercase().contains("alert protocol version"),
+                "{body}"
+            );
+        }
 
         Ok(())
     }

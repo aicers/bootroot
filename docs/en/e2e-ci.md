@@ -1230,7 +1230,9 @@ prerequisite block rather than mid-run:
   check this, not only the one that calls `-ext`, because the matrix
   runs every step against one host. The host's `openssl` and `curl` must
   also offer X25519MLKEM768 (OpenSSL 3.5 or later), because the harnesses
-  reach OpenBao's TLS listener and the responder admin API with them.
+  reach OpenBao's TLS listener and the responder admin API with them. The
+  registrar harnesses reach the registrar endpoint with the host's `python3`
+  `ssl` module, which must also offer that group (OpenSSL 3.5 or later).
 
 ## Init automation input/output rules
 

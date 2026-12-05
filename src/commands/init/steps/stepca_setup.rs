@@ -48,6 +48,12 @@ const CA_JSON_DNS_NAMES_KEY: &str = "dnsNames";
 /// `command` cannot supply it.
 const CA_JSON_METRICS_ADDRESS_KEY: &str = "metricsAddress";
 
+/// Minimum protocol version, encoded as a JSON number: step-ca v0.30.2
+/// models `TLSVersion` as float64 in `authority/config/tls_options.go`.
+const STEPCA_TLS_MIN_VERSION: f64 = 1.3;
+const CA_JSON_TLS_KEY: &str = "tls";
+const CA_JSON_TLS_MIN_VERSION_KEY: &str = "minVersion";
+
 /// The address step-ca serves `/metrics` on without an `OpenBao` bind.
 ///
 /// Not operator-selectable: `monitoring/prometheus.yml`
@@ -301,6 +307,7 @@ fn build_ca_json_template(
         serde_json::from_str(contents).context(messages.error_parse_ca_json_failed())?;
     set_ca_json_dns_names(&mut value, managed.dns_names);
     set_ca_json_metrics_address(&mut value, managed.metrics_address);
+    set_ca_json_tls_min_version(&mut value)?;
     set_ca_json_policy(&mut value, managed.policy_deny_dns)?;
     let db = value
         .get_mut("db")
@@ -527,6 +534,25 @@ fn set_ca_json_metrics_address(value: &mut serde_json::Value, address: &str) -> 
     set_ca_json_key(value, CA_JSON_METRICS_ADDRESS_KEY, desired)
 }
 
+/// Sets `tls.minVersion`, preserving every other TLS option.
+fn set_ca_json_tls_min_version(value: &mut serde_json::Value) -> Result<bool> {
+    let object = value
+        .as_object_mut()
+        .context("setting tls.minVersion in step-ca config: expected a JSON object")?;
+    let tls = object
+        .entry(CA_JSON_TLS_KEY)
+        .or_insert_with(|| serde_json::json!({}));
+    anyhow::ensure!(
+        tls.is_object(),
+        "setting tls.minVersion in step-ca config: tls must be an object"
+    );
+    Ok(set_ca_json_key(
+        tls,
+        CA_JSON_TLS_MIN_VERSION_KEY,
+        serde_json::json!(STEPCA_TLS_MIN_VERSION),
+    ))
+}
+
 /// Builds the DNS names step-ca's issuance policy denies: every non-IP
 /// subject alternative name of the four control-node server
 /// certificates — step-ca's, `OpenBao`'s, the responder admin API's and
@@ -596,6 +622,9 @@ fn set_ca_json_policy(value: &mut serde_json::Value, deny_dns: &[String]) -> Res
 }
 
 /// Outcome of `update_ca_json_with_backup`.
+// These flags track independent managed-key changes, not mutually exclusive
+// states: any subset can require the same template/sidecar/CA reload sequence.
+#[allow(clippy::struct_excessive_bools)]
 pub(super) struct CaJsonUpdate {
     /// Snapshot of the pre-update `ca.json` for the init rollback.
     pub(super) rollback: RollbackFile,
@@ -617,6 +646,8 @@ pub(super) struct CaJsonUpdate {
     /// Set on every installation that predates the issuance policy, and
     /// whenever the policy was edited by hand.
     policy_changed: bool,
+    /// Whether the reconciliation moved `tls.minVersion`.
+    tls_min_version_changed: bool,
 }
 
 impl CaJsonUpdate {
@@ -624,14 +655,18 @@ impl CaJsonUpdate {
     /// of the sequence: regenerate the template, restart the sidecar
     /// onto it, re-assert the file, and restart step-ca.
     ///
-    /// All three keys are read by step-ca at boot only — the name set
+    /// All managed keys are read by step-ca at boot only — the name set
     /// decides its serving leaf, the metrics address decides whether the
-    /// listener exists at all, the policy decides what it will issue —
-    /// so none takes effect in a running container, and a sidecar still
+    /// listener exists at all, the policy decides what it will issue, and
+    /// the TLS minimum decides which protocol versions it accepts — so
+    /// none takes effect in a running container, and a sidecar still
     /// holding the previous template would render any of them back out.
     #[must_use]
     pub(super) fn stepca_reload_required(&self) -> bool {
-        self.dns_names_changed || self.metrics_address_changed || self.policy_changed
+        self.dns_names_changed
+            || self.metrics_address_changed
+            || self.policy_changed
+            || self.tls_min_version_changed
     }
 }
 
@@ -705,7 +740,7 @@ async fn write_password_file_with_backup_in(
 /// `--stepca-bind` publishes it on — and the top-level
 /// `metricsAddress`, which is what starts the metrics listener —
 /// and `authority.policy`, which denies issuance for
-/// `managed.policy_deny_dns` and every IP address.
+/// `managed.policy_deny_dns` and every IP address, and `tls.minVersion`.
 /// The document is parsed and re-serialised rather than regenerated, so
 /// keys bootroot does not model survive untouched.
 ///
@@ -737,6 +772,7 @@ pub(super) async fn update_ca_json_with_backup(
     let dns_names_changed = set_ca_json_dns_names(&mut value, managed.dns_names);
     let metrics_address_changed = set_ca_json_metrics_address(&mut value, managed.metrics_address);
     let policy_changed = set_ca_json_policy(&mut value, managed.policy_deny_dns)?;
+    let tls_min_version_changed = set_ca_json_tls_min_version(&mut value)?;
     let updated =
         serde_json::to_string_pretty(&value).context(messages.error_serialize_ca_json_failed())?;
     publish_ca_json(secrets_dir, &path, &updated, messages).await?;
@@ -748,14 +784,16 @@ pub(super) async fn update_ca_json_with_backup(
         dns_names_changed,
         metrics_address_changed,
         policy_changed,
+        tls_min_version_changed,
     })
 }
 
 /// Re-applies `managed` to `ca.json`: its top-level `dnsNames`, its
-/// `metricsAddress` and the issuance policy in its `authority.policy`,
+/// `metricsAddress`, the issuance policy in its `authority.policy`, and
+/// `tls.minVersion`,
 /// returning whether the file had drifted.
 ///
-/// `update_ca_json_with_backup` already writes all three, but the step-ca
+/// `update_ca_json_with_backup` already writes all managed keys, but the step-ca
 /// `OpenBao` Agent sidecar re-renders `ca.json` from its template on a
 /// fixed interval and can clobber that write moments later.  The
 /// orchestrator calls this once the sidecar has been restarted onto the
@@ -784,7 +822,9 @@ pub(super) async fn reconcile_ca_json_managed_keys(
     let dns_names_changed = set_ca_json_dns_names(&mut value, managed.dns_names);
     let metrics_address_changed = set_ca_json_metrics_address(&mut value, managed.metrics_address);
     let policy_changed = set_ca_json_policy(&mut value, managed.policy_deny_dns)?;
-    if !dns_names_changed && !metrics_address_changed && !policy_changed {
+    let tls_min_version_changed = set_ca_json_tls_min_version(&mut value)?;
+    if !dns_names_changed && !metrics_address_changed && !policy_changed && !tls_min_version_changed
+    {
         return Ok(false);
     }
     let updated =
@@ -2121,6 +2161,97 @@ mod tests {
         serde_json::from_str(&template.replace(&directive, "\"dsn\"")).unwrap()
     }
 
+    /// All writers upgrade old or absent TLS options and report only real
+    /// changes. A TLS-only change must carry the full CA reload sequence.
+    #[tokio::test]
+    async fn ca_json_writers_manage_tls_min_version_and_preserve_other_options() {
+        for original_tls in [
+            None,
+            Some(serde_json::json!({"maxVersion": 1.3, "renegotiation": false})),
+            Some(
+                serde_json::json!({"minVersion": 1.2, "maxVersion": 1.3, "renegotiation": false, "cipherSuites": ["TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256"]}),
+            ),
+            Some(serde_json::json!({"minVersion": 1.3, "maxVersion": 1.3})),
+        ] {
+            let temp_dir = tempdir().unwrap();
+            let secrets_dir = temp_dir.path().join("secrets");
+            let dns = build_stepca_ca_dns_names(None, None, DEFAULT_CA_CONTAINER);
+            let deny = default_deny_dns();
+            let keys = managed_keys(&dns, &deny);
+            let messages = test_messages();
+            // Settle all other managed keys before isolating the TLS edit.
+            write_ca_json(&secrets_dir, CA_JSON_FIXTURE);
+            reconcile_ca_json_managed_keys(&shared_tree(&secrets_dir), &keys, &messages)
+                .await
+                .unwrap();
+            let mut before = read_ca_json(&secrets_dir);
+            before.as_object_mut().unwrap().remove("tls");
+            if let Some(tls) = &original_tls {
+                before["tls"] = tls.clone();
+            }
+            let contents = serde_json::to_string(&before).unwrap();
+            let changed = original_tls.as_ref().and_then(|tls| tls.get("minVersion"))
+                != Some(&serde_json::json!(1.3));
+            let mut expected_tls = original_tls.unwrap_or_else(|| serde_json::json!({}));
+            expected_tls["minVersion"] = serde_json::json!(1.3);
+
+            let template =
+                build_ca_json_template(&contents, "secret", "48h", "acme", &keys, &messages)
+                    .unwrap();
+            assert_eq!(
+                parse_ca_json_template(&template, "secret")["tls"],
+                expected_tls
+            );
+
+            write_ca_json(&secrets_dir, &contents);
+            let update = update_ca_json_with_backup(
+                &shared_tree(&secrets_dir),
+                "dsn",
+                "48h",
+                "acme",
+                &keys,
+                &messages,
+            )
+            .await
+            .unwrap();
+            assert_eq!(update.tls_min_version_changed, changed);
+            assert_eq!(update.stepca_reload_required(), changed);
+            assert_eq!(read_ca_json(&secrets_dir)["tls"], expected_tls);
+            assert!(
+                !update_ca_json_with_backup(
+                    &shared_tree(&secrets_dir),
+                    "dsn",
+                    "48h",
+                    "acme",
+                    &keys,
+                    &messages
+                )
+                .await
+                .unwrap()
+                .stepca_reload_required()
+            );
+
+            write_ca_json(&secrets_dir, &contents);
+            assert_eq!(
+                reconcile_ca_json_managed_keys(&shared_tree(&secrets_dir), &keys, &messages)
+                    .await
+                    .unwrap(),
+                changed
+            );
+            assert_eq!(read_ca_json(&secrets_dir)["tls"], expected_tls);
+            assert!(
+                !reconcile_ca_json_managed_keys(&shared_tree(&secrets_dir), &keys, &messages)
+                    .await
+                    .unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn tls_min_version_rejects_a_malformed_tls_object() {
+        assert!(set_ca_json_tls_min_version(&mut serde_json::json!({"tls": "invalid"})).is_err());
+    }
+
     #[test]
     fn ca_json_template_carries_the_policy_for_a_non_default_instance() {
         let deny =
@@ -2189,6 +2320,7 @@ mod tests {
                 "root": "/home/step/certs/root_ca.crt",
                 "dnsNames": ["localhost", "bootroot-ca", "stepca.internal"],
                 "metricsAddress": ":9102",
+                "tls": {"minVersion": 1.3},
                 "db": {"type": "badger", "dataSource": "/home/step/db"},
                 "authority": {"provisioners": [
                     {"type": "JWK", "name": "admin"},
@@ -2218,6 +2350,7 @@ mod tests {
             !first.metrics_address_changed,
             "the fixture already carries the metrics address"
         );
+        assert!(!first.tls_min_version_changed);
         assert!(first.policy_changed);
         assert!(
             first.stepca_reload_required(),
@@ -2269,6 +2402,7 @@ mod tests {
             r#"{
                 "dnsNames": ["localhost", "bootroot-ca", "stepca.internal"],
                 "metricsAddress": ":9102",
+                "tls": {"minVersion": 1.3},
                 "db": {"type": "postgresql", "dataSource": "dsn"},
                 "authority": {
                     "provisioners": [
