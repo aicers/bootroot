@@ -2228,7 +2228,7 @@ async fn a_classical_tls13_client_is_refused_and_logged_once() {
 }
 
 /// Both the process-default and the hybrid-only client negotiate the
-/// hybrid group without a HelloRetryRequest or a warning.
+/// hybrid group without a `HelloRetryRequest` or a warning.
 #[tokio::test]
 async fn hybrid_and_default_clients_negotiate_without_a_retry_or_warning() {
     for provider in [
