@@ -544,18 +544,28 @@ Where the crate handles key material or secrets:
 
 1. `default_profile_provider` in `src/tls.rs` is the one definition of the
    default profile: X25519MLKEM768 alone with TLS 1.3 cipher suites. Every
-   server bootroot runs uses it.
-2. Clients toward external services keep library defaults. bootroot's
-   clients are not yet split into internal and external clients; all still
-   use the process-default provider installed by `install_crypto_provider`.
-   The follow-up client split will apply the default profile internally.
+   server and every internal client bootroot runs uses it. Internal clients
+   also restrict themselves to TLS 1.3.
+2. External clients keep library defaults through the process-default
+   provider installed by `install_crypto_provider`:
+   - `OpenBaoClient::new` trusts only public roots, for an external OpenBao
+     that may not support X25519MLKEM768.
+   - `OpenBaoClient::with_local_trust` falls back to `new` for a non-HTTPS
+     URL or when no local bundle exists. HTTPS then trusts only public
+     roots, for an external OpenBao that may not support X25519MLKEM768;
+     plain HTTP uses no TLS.
+   - `build_http_client` without `trust.ca_bundle_path` trusts only public
+     roots, for a public ACME server or publicly trusted external OpenBao
+     that may not support X25519MLKEM768.
+   List any new client toward an external service here in the same pull
+   request.
 3. Remaining exception: step-ca has no key-exchange group setting and
    still accepts clients offering only X25519. bootroot restricts it to
-   TLS 1.3 through `ca.json`. bootroot's clients toward it offer
-   X25519MLKEM768 first but keep the classical fallback until the client
-   split, after which they offer only X25519MLKEM768. If no step-ca release
-   adds key-exchange group configuration by 2027-06-30, re-decide the
-   exception: TLS termination in front of step-ca, or a patched image.
+   TLS 1.3 through `ca.json`. bootroot's clients toward it offer only
+   X25519MLKEM768, so step-ca negotiates it with every bootroot client.
+   If no step-ca release adds key-exchange group configuration by
+   2027-06-30, re-decide the exception: TLS termination in front of
+   step-ca, or a patched image.
 
 ## Validation
 

@@ -940,7 +940,9 @@ pub(crate) fn build_client_config(
     key: PrivateKeyDer<'static>,
 ) -> Result<ClientConfig, ClientConfigError> {
     let verifier = endpoint_pin::endpoint_server_verifier(pin_file, expected_endpoint_name)?;
-    ClientConfig::builder()
+    ClientConfig::builder_with_provider(Arc::new(crate::tls::default_profile_provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .expect("the default profile supports TLS 1.3")
         .dangerous()
         .with_custom_certificate_verifier(verifier)
         .with_client_auth_cert(chain, key)

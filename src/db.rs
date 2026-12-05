@@ -561,8 +561,8 @@ pub fn wait_for_db_sync(
 ///
 /// With `sslmode=disable` the admin DSN connects without TLS, to its host
 /// as written. With any other `sslmode`, or none, it connects over TLS
-/// 1.3 only (rustls on the aws-lc-rs provider, offering X25519MLKEM768
-/// first), dials the DSN's host (an IP address, or `localhost` as `127.0.0.1`),
+/// 1.3 only (rustls on the aws-lc-rs provider, offering only X25519MLKEM768),
+/// dials the DSN's host (an IP address, or `localhost` as `127.0.0.1`),
 /// and verifies the server's certificate for the name
 /// [`DB_COMPOSE_HOST`] against the certificates in `root_ca` alone; it
 /// never falls back to plaintext.

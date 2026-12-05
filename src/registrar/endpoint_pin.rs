@@ -349,15 +349,23 @@ pub fn endpoint_server_verifier(
 /// Returns [`EndpointPinError`] when the pin file is missing,
 /// unreadable, or malformed, or when `expected_endpoint_name` is not a
 /// valid DNS name.
+///
+/// # Panics
+///
+/// Never in practice: the default profile always supports TLS 1.3.
 pub fn build_endpoint_client_config(
     pin_file: &Path,
     expected_endpoint_name: &str,
 ) -> Result<ClientConfig, EndpointPinError> {
     let verifier = endpoint_server_verifier(pin_file, expected_endpoint_name)?;
-    Ok(ClientConfig::builder()
-        .dangerous()
-        .with_custom_certificate_verifier(verifier)
-        .with_no_client_auth())
+    Ok(
+        ClientConfig::builder_with_provider(Arc::new(tls::default_profile_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .expect("the default profile supports TLS 1.3")
+            .dangerous()
+            .with_custom_certificate_verifier(verifier)
+            .with_no_client_auth(),
+    )
 }
 
 /// Why a client pair could not be loaded for a handshake probe.
@@ -606,8 +614,8 @@ pub enum EndpointProbeError {
 ///
 /// # Panics
 ///
-/// Never in practice: the one `expect` is on a literal dial name that is
-/// a syntactically valid DNS name.
+/// Never in practice: the dial name is a syntactically valid DNS literal,
+/// and the default profile always supports TLS 1.3.
 pub async fn probe_endpoint(
     socket_path: &Path,
     pin_file: &Path,
@@ -618,7 +626,9 @@ pub async fn probe_endpoint(
 
     tls::install_crypto_provider();
     let verifier = endpoint_server_verifier(pin_file, expected_endpoint_name)?;
-    let config = ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+    let config = ClientConfig::builder_with_provider(Arc::new(tls::default_profile_provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .expect("the default profile supports TLS 1.3")
         .dangerous()
         .with_custom_certificate_verifier(verifier)
         .with_client_auth_cert(client.presented_chain(), client.key.clone_key())
@@ -1073,6 +1083,13 @@ mod tests {
             .with_no_client_auth()
             .with_single_cert(chain, key)
             .expect("server config");
+        handshake_with_server(client_config, server_config)
+    }
+
+    fn handshake_with_server(
+        client_config: ClientConfig,
+        server_config: rustls::ServerConfig,
+    ) -> Result<(), rustls::Error> {
         let mut server =
             rustls::ServerConnection::new(Arc::new(server_config)).expect("server connection");
         let mut client = rustls::ClientConnection::new(
@@ -1108,10 +1125,155 @@ mod tests {
             client.process_new_packets()?;
 
             if !client.is_handshaking() && !server.is_handshaking() {
+                assert_eq!(
+                    client
+                        .negotiated_key_exchange_group()
+                        .expect("group")
+                        .name(),
+                    rustls::NamedGroup::X25519MLKEM768
+                );
                 return Ok(());
             }
         }
         panic!("handshake made no progress");
+    }
+
+    fn profile_server(ca: &TestCa, mode: u8) -> rustls::ServerConfig {
+        let (leaf, key) = issue_leaf_and_key(ca, &endpoint_name());
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.kx_groups = vec![if mode == 0 {
+            rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768
+        } else {
+            rustls::crypto::aws_lc_rs::kx_group::X25519
+        }];
+        let version = if mode == 2 {
+            &rustls::version::TLS12
+        } else {
+            &rustls::version::TLS13
+        };
+        rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[version])
+            .expect("versions")
+            .with_no_client_auth()
+            .with_single_cert(vec![leaf, ca_der(ca)], key)
+            .expect("server config")
+    }
+
+    #[test]
+    fn endpoint_clients_ignore_a_classical_process_default() {
+        const CHILD: &str = "BOOTROOT_TEST_ENDPOINT_CLASSICAL_PROVIDER";
+        const TEST: &str =
+            "registrar::endpoint_pin::tests::endpoint_clients_ignore_a_classical_process_default";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args(["--exact", TEST, "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .expect("child test");
+            assert!(
+                output.status.success(),
+                "stdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        }
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519];
+        provider.install_default().expect("fresh child process");
+        endpoint_client_configs_require_hybrid_tls13();
+        endpoint_probe_requires_hybrid_tls13();
+    }
+
+    #[test]
+    fn endpoint_client_configs_require_hybrid_tls13() {
+        let ca = valid_ca();
+        let dir = tempdir().expect("tempdir");
+        let pins = pin_file_for(dir.path(), &ca);
+        for mode in 0..3 {
+            let config = build_endpoint_client_config(&pins, &endpoint_name()).expect("pin config");
+            let configs = vec![config];
+            #[cfg(target_os = "linux")]
+            let configs = {
+                let mut configs = configs;
+                let (leaf, key) = issue_leaf_and_key(&ca, "client");
+                configs.push(
+                    crate::registrar::endpoint::client::build_client_config(
+                        &pins,
+                        &endpoint_name(),
+                        vec![leaf],
+                        key,
+                    )
+                    .expect("auth config"),
+                );
+                configs
+            };
+            for config in configs {
+                assert_eq!(
+                    config
+                        .crypto_provider()
+                        .kx_groups
+                        .iter()
+                        .map(|g| g.name())
+                        .collect::<Vec<_>>(),
+                    [rustls::NamedGroup::X25519MLKEM768]
+                );
+                let result = handshake_with_server(config, profile_server(&ca, mode));
+                assert_eq!(result.is_ok(), mode == 0, "mode {mode}: {result:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn endpoint_probe_requires_hybrid_tls13() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let ca = valid_ca();
+        let dir = tempdir().expect("tempdir");
+        let pins = pin_file_for(dir.path(), &ca);
+        let (cert, key) = write_client_pair(&ca, dir.path());
+        let pair = ProbeClientPair::load(&cert, &key).expect("pair");
+        for mode in 0..3 {
+            let socket = dir.path().join(format!("probe-{mode}.sock"));
+            let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+            let config = profile_server(&ca, mode);
+            let task = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.expect("accept");
+                let Ok(mut tls) = tokio_rustls::TlsAcceptor::from(Arc::new(config))
+                    .accept(stream)
+                    .await
+                else {
+                    return None;
+                };
+                let group = tls
+                    .get_ref()
+                    .1
+                    .negotiated_key_exchange_group()
+                    .expect("group")
+                    .name();
+                let mut request = Vec::new();
+                let _ = tls.read_to_end(&mut request).await;
+                let _ = tls.shutdown().await;
+                Some(group)
+            });
+            let result = probe_endpoint(&socket, &pins, &endpoint_name(), &pair).await;
+            if mode == 0 {
+                assert_eq!(result.expect("probe").verdict, ProbeVerdict::Accepted);
+            } else {
+                assert!(
+                    matches!(result, Err(EndpointProbeError::Unanswered { .. })),
+                    "{result:?}"
+                );
+            }
+            assert_eq!(
+                task.await.expect("server task"),
+                if mode == 0 {
+                    Some(rustls::NamedGroup::X25519MLKEM768)
+                } else {
+                    None
+                }
+            );
+        }
     }
 
     /// Writes a pin file holding `pins` and returns the client
