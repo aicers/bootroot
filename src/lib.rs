@@ -69,5 +69,21 @@ pub async fn run_oneshot(
     settings: Arc<config::Settings>,
     default_eab: Option<eab::EabCredentials>,
 ) -> anyhow::Result<()> {
-    daemon::run_oneshot(settings, default_eab).await
+    run_oneshot_with_error_reporter(settings, default_eab, |_| {}).await
+}
+
+/// Runs a single issuance pass, reporting profile failures in profile order.
+///
+/// Calls `report_error` once for each failed profile, retaining the same logs
+/// and first returned error as [`run_oneshot`]. Task join errors are logged
+/// and returned as usual, without calling the profile error reporter.
+///
+/// # Errors
+/// Returns an error if any profile issuance fails.
+pub async fn run_oneshot_with_error_reporter(
+    settings: Arc<config::Settings>,
+    default_eab: Option<eab::EabCredentials>,
+    report_error: impl FnMut(&anyhow::Error),
+) -> anyhow::Result<()> {
+    daemon::run_oneshot(settings, default_eab, report_error).await
 }

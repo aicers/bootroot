@@ -8,7 +8,7 @@ use bootroot::registrar::internal::{internal_config_anchor, load_daemon_config_i
 use bootroot::{
     Args, DaemonInvocation, DaemonShutdown, RegistrarEndpoint,
     audit_store_reload_rejection_message, config, eab, ensure_registrar_surface_certificates,
-    profile, refresh_registrar_surface_after_reload, run_daemon, run_oneshot,
+    profile, refresh_registrar_surface_after_reload, run_daemon, run_oneshot_with_error_reporter,
 };
 use clap::Parser;
 use clap::error::ErrorKind;
@@ -73,11 +73,20 @@ async fn run(args: Args) -> anyhow::Result<()> {
         // pass issues the service profiles alone, whose files are
         // operator-named.
         let (settings, final_eab, _secrets_tree) = load_settings(&args).await?;
-        match run_oneshot(Arc::new(settings), final_eab).await {
+        let mut messages = Vec::new();
+        let result = run_oneshot_with_error_reporter(Arc::new(settings), final_eab, |err| {
+            if let Some(message) = bootroot::external_tls_failure_message(err)
+                && !messages.contains(&message)
+            {
+                messages.push(message);
+            }
+        })
+        .await;
+        match result {
             Ok(()) => info!("Successfully issued certificate!"),
             Err(err) => {
                 error!("Failed to issue certificate: {err:?}");
-                if let Some(message) = bootroot::external_tls_failure_message(&err) {
+                for message in messages {
                     eprintln!("{message}");
                 }
                 std::process::exit(1);

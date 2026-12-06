@@ -286,13 +286,24 @@ build_responder_image() {
 # copy of them here.  Scoped with `-p` like every other raw compose call
 # in this script, though `pull` creates no project resources.
 prepull_third_party_images() {
+  local attempt max_attempts=3 retry_delay_secs=2
   log "pre-pulling third-party images"
-  POSTGRES_PASSWORD=prepull-only \
-    GRAFANA_ADMIN_PASSWORD=prepull-only \
-    BOOTROOT_INSTANCE="$INSTANCE_A" \
-    docker compose -p "$INSTANCE_A" -f "$DIR_A/$COMPOSE_FILE_NAME" \
-    pull openbao postgres step-ca >>"$RUN_LOG" 2>&1 ||
-    fail "failed to pre-pull the third-party images"
+  # Registry connections can reset mid-download. Retry only this preparation
+  # step; an exhausted pull still fails the run before either install starts.
+  for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+    if POSTGRES_PASSWORD=prepull-only \
+      GRAFANA_ADMIN_PASSWORD=prepull-only \
+      BOOTROOT_INSTANCE="$INSTANCE_A" \
+      docker compose -p "$INSTANCE_A" -f "$DIR_A/$COMPOSE_FILE_NAME" \
+      pull openbao postgres step-ca >>"$RUN_LOG" 2>&1; then
+      break
+    fi
+    if [ "$attempt" -eq "$max_attempts" ]; then
+      fail "failed to pre-pull the third-party images after ${max_attempts} attempts"
+    fi
+    log "image pull attempt ${attempt}/${max_attempts} failed; retrying in ${retry_delay_secs}s"
+    sleep "$retry_delay_secs"
+  done
   # Resolved here, before the first install, so `remove_run_root`'s chown
   # fallback can still reach an image when the run fails early — by the
   # time cleanup runs, the containers it would otherwise be read off are

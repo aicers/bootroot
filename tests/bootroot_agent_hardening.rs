@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -451,9 +452,7 @@ async fn oneshot_normal_run_without_trust_fails() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn public_root_oneshot_reports_classical_only_peer_to_stderr_in_both_locales() -> Result<()> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+async fn classical_only_fixture() -> Result<(String, Arc<AtomicUsize>, JoinHandle<()>)> {
     let fixture = generate_simple_self_signed(vec!["localhost".to_owned()])?;
     let mut provider = rustls::crypto::aws_lc_rs::default_provider();
     provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519];
@@ -479,6 +478,51 @@ async fn public_root_oneshot_reports_classical_only_peer_to_stderr_in_both_local
             assert!(acceptor.accept(stream).await.is_err());
         }
     });
+    Ok((url, connections, task))
+}
+
+fn append_agent_profile(config: &Path, first_fails_before_connecting: bool) -> Result<()> {
+    let mut text = fs::read_to_string(config)?;
+    let (_, profile) = text
+        .split_once("[[profiles]]")
+        .expect("one configured profile");
+    let second = profile.replace("edge", "later").replace("001", "002");
+    if first_fails_before_connecting {
+        text = text.replace("[[profiles]]", "[[profiles]]\ncert_owner_uid = 12345");
+    }
+    text.push_str("\n[[profiles]]");
+    text.push_str(&second);
+    fs::write(config, text)?;
+    assert_eq!(
+        config::Settings::new(Some(config.to_path_buf()))?
+            .profiles
+            .len(),
+        2
+    );
+    Ok(())
+}
+
+async fn run_localized_oneshot(config: &Path, locale: Option<&str>) -> Output {
+    let config = config.to_path_buf();
+    let locale = locale.map(str::to_owned);
+    tokio::task::spawn_blocking(move || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_bootroot-agent"));
+        command.args(["--config", config.to_str().unwrap(), "--oneshot"]);
+        command.env_remove("JOURNAL_STREAM");
+        command.env_remove("RUST_LOG");
+        if let Some(locale) = locale {
+            command.env("BOOTROOT_LANG", locale);
+        } else {
+            command.env_remove("BOOTROOT_LANG");
+        }
+        command.output().expect("run localized oneshot")
+    })
+    .await
+    .expect("join localized oneshot")
+}
+
+async fn assert_classical_only_oneshot(profile_count: usize, first_fails: bool) -> Result<()> {
+    let (url, connections, task) = classical_only_fixture().await?;
     let tmp = tempdir()?;
     let responder = MockServer::start().await;
     mount_responder_admin_mock(&responder).await;
@@ -489,29 +533,104 @@ async fn public_root_oneshot_reports_classical_only_peer_to_stderr_in_both_local
         "directory_fetch_attempts = 4",
     );
     fs::write(&config, config_text)?;
+    if profile_count == 2 {
+        append_agent_profile(&config, first_fails)?;
+    }
     for (locale, expected) in [
-        ("en", "TLS handshake with 127.0.0.1 failed"),
-        ("ko", "127.0.0.1와(과)의 TLS 핸드셰이크 실패"),
+        (None, "TLS handshake with 127.0.0.1 failed"),
+        (Some("en"), "TLS handshake with 127.0.0.1 failed"),
+        (Some("ko"), "127.0.0.1와(과)의 TLS 핸드셰이크 실패"),
     ] {
-        let config = config.clone();
-        let output = tokio::task::spawn_blocking(move || {
-            Command::new(env!("CARGO_BIN_EXE_bootroot-agent"))
-                .args(["--config", config.to_str().unwrap(), "--oneshot"])
-                .env("BOOTROOT_LANG", locale)
-                .output()
-                .unwrap()
-        })
-        .await?;
+        let output = run_localized_oneshot(&config, locale).await;
         assert_eq!(output.status.code(), Some(1));
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains(expected), "{stderr}");
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+        assert_eq!(stderr.matches(expected).count(), 1, "{stderr}");
         assert!(
             stderr.contains("allow_classical_key_exchange = true"),
             "{stderr}"
         );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(
+            stdout.matches("Profile oneshot failed:").count(),
+            profile_count,
+            "{stdout}"
+        );
+        if first_fails {
+            assert!(
+                stdout.contains("needs bootroot-agent to run as root"),
+                "{stdout}"
+            );
+            let primary = stdout
+                .lines()
+                .find(|line| line.contains("Failed to issue certificate:"))
+                .unwrap();
+            assert!(
+                primary.contains("needs bootroot-agent to run as root"),
+                "{primary}"
+            );
+        }
     }
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
-    assert_eq!(connections.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        connections.load(Ordering::SeqCst),
+        3 * (profile_count - usize::from(first_fails))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn public_root_oneshot_reports_classical_only_peer_to_stderr_in_both_locales() -> Result<()> {
+    assert_classical_only_oneshot(1, false).await
+}
+
+#[tokio::test]
+async fn public_root_oneshot_reports_later_tls_failure_after_pre_connection_failure() -> Result<()>
+{
+    // Root can apply cert_owner_uid, so it cannot exercise this failure.
+    if bootroot::fs_util::current_process_euid() == 0 {
+        return Ok(());
+    }
+    assert_classical_only_oneshot(2, true).await
+}
+
+#[tokio::test]
+async fn public_root_oneshot_deduplicates_classified_failures() -> Result<()> {
+    assert_classical_only_oneshot(2, false).await
+}
+
+#[tokio::test]
+async fn oneshot_without_classified_failures_keeps_stderr_empty() -> Result<()> {
+    // Plain HTTP is refused before connecting, without a classified TLS failure.
+    let server = MockServer::start().await;
+    let tmp = tempdir()?;
+    let (config, _, _) = write_agent_config(
+        tmp.path(),
+        &format!("{}/directory", server.uri()),
+        &server.uri(),
+        None,
+    )?;
+    append_agent_profile(&config, false)?;
+    for locale in [None, Some("en"), Some("ko")] {
+        let output = run_localized_oneshot(&config, locale).await;
+        assert_eq!(output.status.code(), Some(1));
+        assert!(
+            output.stderr.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("Refusing to send ACME request over non-HTTPS URL"),
+            "{stdout}"
+        );
+        assert_eq!(
+            stdout.matches("Profile oneshot failed:").count(),
+            2,
+            "{stdout}"
+        );
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
     Ok(())
 }

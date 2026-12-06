@@ -1329,6 +1329,7 @@ async fn run_profile_daemon(
 pub(crate) async fn run_oneshot(
     settings: Arc<config::Settings>,
     default_eab: Option<eab::EabCredentials>,
+    report_error: impl FnMut(&anyhow::Error),
 ) -> anyhow::Result<()> {
     let max_concurrent = profile::max_concurrent_issuances(&settings)?;
     let semaphore = Arc::new(Semaphore::new(max_concurrent));
@@ -1344,7 +1345,7 @@ pub(crate) async fn run_oneshot(
         }));
     }
 
-    collect_task_results(handles, "oneshot").await
+    collect_task_results_with_reporter(handles, "oneshot", report_error).await
 }
 
 /// Collects results from spawned task handles, logging errors and
@@ -1353,12 +1354,21 @@ async fn collect_task_results(
     handles: Vec<tokio::task::JoinHandle<anyhow::Result<()>>>,
     label: &str,
 ) -> anyhow::Result<()> {
+    collect_task_results_with_reporter(handles, label, |_| {}).await
+}
+
+async fn collect_task_results_with_reporter(
+    handles: Vec<tokio::task::JoinHandle<anyhow::Result<()>>>,
+    label: &str,
+    mut report_error: impl FnMut(&anyhow::Error),
+) -> anyhow::Result<()> {
     let mut first_error = None;
     for handle in handles {
         match handle.await {
             Ok(Ok(())) => {}
             Ok(Err(err)) => {
                 error!("Profile {label} failed: {err}");
+                report_error(&err);
                 if first_error.is_none() {
                     first_error = Some(err);
                 }
@@ -2290,7 +2300,7 @@ mod tests {
         let key_before = fs::read(paths.key()).unwrap();
 
         // The one-shot pass.
-        run_oneshot(Arc::clone(&settings), None)
+        run_oneshot(Arc::clone(&settings), None, |_| {})
             .await
             .expect("a one-shot pass over the internal profile alone has nothing to do");
         assert!(nothing_connected(&acme), "the one-shot pass reached ACME");
@@ -2385,7 +2395,7 @@ mod tests {
         moved.paths.key = elsewhere.join("key.pem");
         let settings = Arc::new(settings);
 
-        let oneshot = tokio::spawn(run_oneshot(Arc::clone(&settings), None));
+        let oneshot = tokio::spawn(run_oneshot(Arc::clone(&settings), None, |_| {}));
         acme.accept()
             .await
             .expect("the one-shot pass dials the ACME directory");
@@ -2861,6 +2871,57 @@ mod tests {
 
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("first failure"));
+    }
+
+    #[tokio::test]
+    async fn task_error_reporter_observes_all_profile_errors_in_order() {
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let first = tokio::spawn(async move {
+            wait.await.unwrap();
+            Err(anyhow::anyhow!("first failure").context("profile context"))
+        });
+        let second = tokio::spawn(async move {
+            release.send(()).unwrap();
+            anyhow::bail!("second failure")
+        });
+        let handles = vec![first, tokio::spawn(async { Ok(()) }), second];
+        let mut reported = Vec::new();
+        let error = collect_task_results_with_reporter(handles, "oneshot", |error| {
+            reported.push(format!("{error:#}"));
+        })
+        .await
+        .unwrap_err();
+
+        assert_eq!(
+            reported,
+            ["profile context: first failure", "second failure"]
+        );
+        assert_eq!(error.to_string(), "profile context");
+        assert_eq!(error.root_cause().to_string(), "first failure");
+    }
+
+    #[tokio::test]
+    async fn task_error_reporter_continues_after_join_failure() {
+        let cancelled = tokio::spawn(std::future::pending::<anyhow::Result<()>>());
+        cancelled.abort();
+        let handles = vec![
+            cancelled,
+            tokio::spawn(async { Ok(()) }),
+            tokio::spawn(async { anyhow::bail!("later profile failure") }),
+        ];
+        let mut reported = Vec::new();
+        let error = collect_task_results_with_reporter(handles, "oneshot", |error| {
+            reported.push(error.to_string());
+        })
+        .await
+        .unwrap_err();
+
+        assert_eq!(reported, ["later profile failure"]);
+        assert!(
+            error
+                .to_string()
+                .starts_with("Profile oneshot task join error:")
+        );
     }
 
     #[tokio::test]
