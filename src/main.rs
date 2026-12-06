@@ -40,17 +40,29 @@ fn main() -> ExitCode {
     match run(cli, &messages) {
         Ok(code) => code,
         Err(err) => {
-            let message = err
-                .chain()
-                .next()
-                .map_or_else(|| "bootroot error".to_string(), ToString::to_string);
+            let message = err.chain().next().map_or_else(
+                || "bootroot error".to_string(),
+                |cause| render_cause(cause, &messages),
+            );
             eprintln!("{message}");
             for cause in err.chain().skip(1) {
-                eprintln!("{}", messages.error_details(&cause.to_string()));
+                eprintln!(
+                    "{}",
+                    messages.error_details(&render_cause(cause, &messages))
+                );
             }
             ExitCode::from(1)
         }
     }
+}
+
+fn render_cause(cause: &(dyn std::error::Error + 'static), messages: &Messages) -> String {
+    cause
+        .downcast_ref::<bootroot::tls::external::ExternalTlsFailure>()
+        .map_or_else(
+            || cause.to_string(),
+            |failure| failure.render(messages.locale()),
+        )
 }
 
 /// Creates a Tokio runtime and passes it to `f`, returning its result.
@@ -291,5 +303,31 @@ mod tests {
             condition: PathCondition::Symlink,
         };
         assert!(error.to_string().contains("symbolic link"));
+    }
+}
+
+#[cfg(test)]
+mod external_error_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cli_renders_classified_causes_in_the_selected_locale() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("https://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let error = bootroot::openbao::OpenBaoClient::new(&url)
+            .unwrap()
+            .health_check()
+            .await
+            .unwrap_err();
+        let cause = bootroot::tls::external::external_tls_failure(&error).unwrap();
+        assert!(
+            render_cause(cause, &Messages::new("en").unwrap())
+                .contains("Could not connect to 127.0.0.1")
+        );
+        assert!(
+            render_cause(cause, &Messages::new("ko").unwrap())
+                .contains("127.0.0.1에 연결할 수 없습니다")
+        );
     }
 }

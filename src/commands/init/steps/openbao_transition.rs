@@ -246,6 +246,7 @@ pub(super) struct OpenBaoTlsTransition<'a> {
     /// address, which local commands must not depend on.
     https_url: &'a str,
     secrets_dir: &'a Path,
+    allow_classical_key_exchange: bool,
     /// The `docker` executable the recreate runs.
     ///
     /// Set by [`OpenBaoTlsTransition::new`] and only read afterwards, so
@@ -263,6 +264,7 @@ impl<'a> OpenBaoTlsTransition<'a> {
         audit_override_path: Option<&'a Path>,
         https_url: &'a str,
         secrets_dir: &'a Path,
+        allow_classical_key_exchange: bool,
     ) -> Self {
         Self {
             compose_file,
@@ -270,6 +272,7 @@ impl<'a> OpenBaoTlsTransition<'a> {
             audit_override_path,
             https_url,
             secrets_dir,
+            allow_classical_key_exchange,
             docker: Path::new(DOCKER_BIN),
             probe_attempts: TLS_PROBE_ATTEMPTS,
             probe_delay: TLS_PROBE_DELAY,
@@ -327,7 +330,12 @@ impl<'a> OpenBaoTlsTransition<'a> {
     /// certificate verification is never disabled, so a listener still
     /// answering plaintext fails here with its transport error attached.
     async fn probe_tls(&self, messages: &Messages) -> Result<OpenBaoClient> {
-        let client = build_openbao_client(self.https_url, Some(self.secrets_dir), messages)?;
+        let client = build_openbao_client(
+            self.https_url,
+            Some(self.secrets_dir),
+            self.allow_classical_key_exchange,
+            messages,
+        )?;
         wait_for_openbao_api_reachable_within(
             &client,
             self.probe_attempts,
@@ -428,6 +436,7 @@ mod tests {
             None,
             UNREACHABLE_HTTPS_URL,
             dir.path(),
+            false,
         );
         assert_eq!(default.docker, Path::new("docker"));
 
@@ -440,6 +449,7 @@ mod tests {
                 None,
                 UNREACHABLE_HTTPS_URL,
                 dir.path(),
+                false,
             )
         };
         assert_eq!(named.docker, fake);
@@ -770,6 +780,7 @@ mod tests {
                 None,
                 UNREACHABLE_HTTPS_URL,
                 dir.path(),
+                false,
             )
         };
         let mut recreated = false;
@@ -986,6 +997,7 @@ mod tests {
                 None,
                 UNREACHABLE_HTTPS_URL,
                 dir.path(),
+                false,
             )
         };
         let mut recreated = false;

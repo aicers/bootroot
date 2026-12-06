@@ -22,6 +22,7 @@ const KV_CAS_MISMATCH_MESSAGE: &str = "check-and-set parameter did not match the
 pub struct OpenBaoClient {
     base_url: String,
     client: Client,
+    external_classical_allowed: Option<bool>,
     /// The bearer token every authenticated request carries.
     ///
     /// Held as a [`ClientToken`] rather than a `String` so that the
@@ -315,12 +316,26 @@ fn is_mount_already_in_use(status: StatusCode, text: &str) -> bool {
 }
 
 impl OpenBaoClient {
-    /// Creates a new `OpenBao` client targeting the provided base URL.
+    /// Creates an `OpenBao` client trusting the OS store with the default TLS 1.3 profile.
+    ///
+    /// See [`Self::new_allowing_classical_key_exchange`] for a per-connection opt-in.
     ///
     /// # Errors
     /// Returns an error if the HTTP client cannot be initialized.
     pub fn new(base_url: &str) -> Result<Self> {
-        let client = Client::builder()
+        Self::new_external(base_url, false)
+    }
+
+    /// Creates an OS-store client with library-default groups and TLS versions.
+    ///
+    /// # Errors
+    /// Returns an error if the HTTP client cannot be initialized.
+    pub fn new_allowing_classical_key_exchange(base_url: &str) -> Result<Self> {
+        Self::new_external(base_url, true)
+    }
+
+    fn new_external(base_url: &str, classical_allowed: bool) -> Result<Self> {
+        let client = crate::tls::external_http_client_builder(classical_allowed)?
             .connect_timeout(crate::tls::OPENBAO_CONNECT_TIMEOUT)
             .timeout(crate::tls::OPENBAO_REQUEST_TIMEOUT)
             .build()
@@ -328,6 +343,7 @@ impl OpenBaoClient {
         Ok(Self {
             base_url: base_url.trim_end_matches('/').to_string(),
             client,
+            external_classical_allowed: Some(classical_allowed),
             token: None,
         })
     }
@@ -348,11 +364,12 @@ impl OpenBaoClient {
         Ok(Self {
             base_url: base_url.trim_end_matches('/').to_string(),
             client,
+            external_classical_allowed: None,
             token: None,
         })
     }
 
-    /// Creates a client that augments the default Mozilla webpki trust
+    /// Creates a client that augments the Mozilla webpki trust
     /// roots with the step-ca trust bundle at
     /// `<secrets_dir>/certs/{root_ca.crt,intermediate_ca.crt}` when
     /// `base_url` is HTTPS and the root bundle exists.
@@ -360,7 +377,7 @@ impl OpenBaoClient {
     /// Used by CLI commands that load the URL from `state.json`: after
     /// `init` switches `OpenBao` to TLS the URL becomes `https://...` but
     /// the server cert is signed by step-ca's private root, which is not
-    /// in the webpki-roots store the default `Client` ships with.  Without
+    /// in the OS trust store used by the default `Client`. Without
     /// this anchor every post-init operator command (service add, status,
     /// rotate, the second `init` pass during reinit) would fail the TLS
     /// handshake with `UnknownIssuer`.
@@ -383,17 +400,22 @@ impl OpenBaoClient {
     /// root.  Include the intermediate when it exists so the same client
     /// works against both leaf-only and full-chain server certs.
     ///
-    /// Falls back to [`Self::new`] when `base_url` is HTTP or when the
-    /// root bundle does not exist — keeping the plaintext-loopback
-    /// path and any externally-managed (publicly-trusted) HTTPS endpoint
-    /// working unchanged.
+    /// Falls back to [`Self::new`] or [`Self::new_allowing_classical_key_exchange`]
+    /// when `base_url` is HTTP or the root bundle does not exist.
+    /// `allow_classical_key_exchange` selects
+    /// library defaults only on this fallback path; a found bundle always
+    /// uses the default profile. Plain HTTP is unchanged.
     ///
     /// # Errors
     ///
     /// Returns an error if a bundle file exists but cannot be read or
     /// parsed, or if the HTTP client fails to build.
-    pub fn with_local_trust(base_url: &str, secrets_dir: &std::path::Path) -> Result<Self> {
-        if base_url.starts_with("https://") {
+    pub fn with_local_trust(
+        base_url: &str,
+        secrets_dir: &std::path::Path,
+        allow_classical_key_exchange: bool,
+    ) -> Result<Self> {
+        if reqwest::Url::parse(base_url).is_ok_and(|url| url.scheme() == "https") {
             let certs_dir = secrets_dir.join("certs");
             let root_path = certs_dir.join("root_ca.crt");
             if root_path.exists() {
@@ -421,11 +443,12 @@ impl OpenBaoClient {
                 return Ok(Self {
                     base_url: base_url.trim_end_matches('/').to_string(),
                     client,
+                    external_classical_allowed: None,
                     token: None,
                 });
             }
         }
-        Self::new(base_url)
+        Self::new_external(base_url, allow_classical_key_exchange)
     }
 
     /// Creates a new `OpenBao` client with a pre-configured
@@ -435,6 +458,7 @@ impl OpenBaoClient {
         Self {
             base_url: base_url.trim_end_matches('/').to_string(),
             client,
+            external_classical_allowed: None,
             token: None,
         }
     }
@@ -461,6 +485,7 @@ impl OpenBaoClient {
             .get(url)
             .send()
             .await
+            .map_err(|error| self.transport_error(error))
             .context("OpenBao health check failed")?;
         let status = response.status();
         // The Vault/OpenBao health endpoint returns non-200 codes for
@@ -509,6 +534,7 @@ impl OpenBaoClient {
             })
             .send()
             .await
+            .map_err(|error| self.transport_error(error))
             .context("OpenBao init request failed")?;
         Self::parse_response(response).await
     }
@@ -550,6 +576,7 @@ impl OpenBaoClient {
             .json(&UnsealRequest { key })
             .send()
             .await
+            .map_err(|error| self.transport_error(error))
             .context("OpenBao unseal request failed")?;
         Self::parse_response(response).await
     }
@@ -976,6 +1003,7 @@ impl OpenBaoClient {
             }))
             .send()
             .await
+            .map_err(|error| self.transport_error(error))
             .with_context(|| "OpenBao request failed: auth/approle/login")
             .map_err(|error| AppRoleLoginError {
                 status: None,
@@ -1611,10 +1639,22 @@ impl OpenBaoClient {
         self.with_auth_header(self.request_builder(method, path))
     }
 
+    fn transport_error(&self, error: reqwest::Error) -> anyhow::Error {
+        match self.external_classical_allowed {
+            Some(allowed) => crate::tls::external::classify_external_error(
+                error,
+                crate::tls::external::ExternalPeer::OpenBao,
+                allowed,
+            ),
+            None => error.into(),
+        }
+    }
+
     async fn send_request(&self, request: RequestBuilder, path: &str) -> Result<Response> {
         request
             .send()
             .await
+            .map_err(|error| self.transport_error(error))
             .with_context(|| format!("OpenBao request failed: {path}"))
     }
 
@@ -1655,6 +1695,7 @@ impl OpenBaoClient {
         let response = request
             .send()
             .await
+            .map_err(|error| self.transport_error(error))
             .context("Failed to query OpenBao mounts")?;
         let status = response.status();
         let text = response
@@ -2631,6 +2672,7 @@ mod tls_integration_tests {
         let client = OpenBaoClient::with_local_trust(
             &format!("https://localhost:{port}"),
             secrets_dir.path(),
+            false,
         )
         .expect("client with local trust");
 
@@ -2663,6 +2705,7 @@ mod tls_integration_tests {
         let client = OpenBaoClient::with_local_trust(
             &format!("https://localhost:{port}"),
             secrets_dir.path(),
+            false,
         )
         .expect("client with local trust");
 
@@ -2680,15 +2723,16 @@ mod tls_integration_tests {
         let secrets_dir = tempfile::tempdir().expect("tempdir");
 
         // HTTP URL: always uses the default client.
-        let plain = OpenBaoClient::with_local_trust("http://127.0.0.1:1", secrets_dir.path())
-            .expect("http client");
+        let plain =
+            OpenBaoClient::with_local_trust("http://127.0.0.1:1", secrets_dir.path(), false)
+                .expect("http client");
         assert_eq!(plain.base_url, "http://127.0.0.1:1");
 
         // HTTPS URL with no bundle: still constructs (system roots), so
         // an externally-trusted endpoint keeps working.  We don't drive a
         // request here — just prove construction succeeds.
         let external =
-            OpenBaoClient::with_local_trust("https://example.invalid", secrets_dir.path())
+            OpenBaoClient::with_local_trust("https://example.invalid", secrets_dir.path(), false)
                 .expect("https client with no bundle still constructs");
         assert_eq!(external.base_url, "https://example.invalid");
     }

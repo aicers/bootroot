@@ -1809,6 +1809,7 @@ mod tests {
         let (dir, paths) = provisioned_host();
         let before = std::fs::read_to_string(paths.agent_config()).expect("config");
         let ctx = super::RotateContext {
+            openbao_allow_classical_key_exchange: false,
             openbao_url: "http://127.0.0.1:8200".to_string(),
             kv_mount: "secret".to_string(),
             compose_file: dir.path().join("docker-compose.yml"),
@@ -1846,6 +1847,7 @@ mod tests {
     /// host whose recorded predicate is enabled.
     fn endpoint_ctx(dir: &std::path::Path) -> super::RotateContext {
         super::RotateContext {
+            openbao_allow_classical_key_exchange: false,
             openbao_url: "https://127.0.0.1:8200".to_string(),
             kv_mount: "secret".to_string(),
             compose_file: dir.join("docker-compose.yml"),

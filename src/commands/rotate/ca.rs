@@ -1964,6 +1964,7 @@ mod tests {
     fn ctx_for_instance(dir: &Path, instance: &str) -> RotateContext {
         fs::write(dir.join(".env"), format!("BOOTROOT_INSTANCE={instance}\n")).expect("write .env");
         RotateContext {
+            openbao_allow_classical_key_exchange: false,
             openbao_url: String::new(),
             kv_mount: "secret".to_string(),
             compose_file: dir.join("docker-compose.yml"),

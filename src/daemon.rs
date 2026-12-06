@@ -1596,7 +1596,12 @@ where
         &mut issue_fn,
         &mut sleep_fn,
         |attempt, err| {
-            error!("Certificate issuance failed (attempt {}): {err}", attempt);
+            let diagnostic = crate::daemon_messages::external_tls_failure_message(err)
+                .map_or_else(|| err.to_string(), |message| format!("{err}: {message}"));
+            error!(
+                "Certificate issuance failed (attempt {}): {diagnostic}",
+                attempt
+            );
         },
         delays,
     )
@@ -2072,6 +2077,7 @@ mod tests {
         let generation = build_test_ca("gen1");
         fs::write(&bundle_path, test_bundle_pem(&generation)).unwrap();
         let trust = config::TrustSettings {
+            allow_classical_key_exchange: false,
             ca_bundle_path: Some(bundle_path.clone()),
             trusted_ca_sha256: Vec::new(),
         };
@@ -2612,6 +2618,7 @@ mod tests {
 
         let profile = build_profile(cert_path);
         let trust = config::TrustSettings {
+            allow_classical_key_exchange: false,
             ca_bundle_path: Some(bundle_path),
             trusted_ca_sha256: Vec::new(),
         };
@@ -2641,6 +2648,7 @@ mod tests {
 
         let profile = build_profile(cert_path);
         let trust = config::TrustSettings {
+            allow_classical_key_exchange: false,
             ca_bundle_path: Some(bundle_path),
             trusted_ca_sha256: Vec::new(),
         };
@@ -2666,6 +2674,7 @@ mod tests {
 
         let profile = build_profile(cert_path);
         let trust = config::TrustSettings {
+            allow_classical_key_exchange: false,
             ca_bundle_path: Some(bundle_path),
             trusted_ca_sha256: Vec::new(),
         };
@@ -2693,6 +2702,66 @@ mod tests {
         assert!(
             err.to_string()
                 .contains("renew_before duration is too large")
+        );
+    }
+
+    #[tokio::test]
+    async fn issuance_log_contains_classified_failure_and_stops_without_sleep() {
+        use tokio::io::AsyncReadExt as _;
+        #[derive(Clone)]
+        struct Captured(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Captured {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        crate::test_tracing::install_undecided_global_subscriber();
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let writer = Captured(captured.clone());
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("https://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            assert!(stream.read(&mut [0; 8192]).await.unwrap() > 0);
+        });
+        let error = crate::openbao::OpenBaoClient::new(&url)
+            .unwrap()
+            .health_check()
+            .await
+            .unwrap_err();
+        task.await.unwrap();
+        let korean = crate::daemon_messages::DaemonMessages::new("ko")
+            .unwrap()
+            .external_tls_failure(&error)
+            .unwrap();
+        assert!(korean.contains("TLS 핸드셰이크 실패"));
+        let mut error = Some(error.context("outer issuance context"));
+        issue_with_retry_inner(
+            || std::future::ready(Err(error.take().expect("one attempt"))),
+            |_| async { panic!("no sleep on identified handshake failure") },
+            &[1, 2],
+        )
+        .await
+        .unwrap_err();
+        let log = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
+        assert!(
+            log.contains("Certificate issuance failed (attempt 1): outer issuance context"),
+            "{log}"
+        );
+        assert!(log.contains("127.0.0.1"), "{log}");
+        assert!(log.contains("X25519MLKEM768"), "{log}");
+        assert!(
+            log.contains("--openbao-allow-classical-key-exchange"),
+            "{log}"
         );
     }
 

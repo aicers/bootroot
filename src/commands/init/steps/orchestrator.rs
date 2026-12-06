@@ -376,9 +376,12 @@ pub(crate) async fn run_init_locked(
     // Only check openbao + postgres; step-ca may not be bootstrapped yet.
     ensure_init_prereqs_ready(&args.compose.compose_file, messages)?;
 
-    let mut client =
-        OpenBaoClient::with_local_trust(&args.openbao.openbao_url, &args.secrets_dir.secrets_dir)
-            .with_context(|| messages.error_openbao_client_create_failed())?;
+    let mut client = OpenBaoClient::with_local_trust(
+        &args.openbao.openbao_url,
+        &args.secrets_dir.secrets_dir,
+        args.openbao.openbao_allow_classical_key_exchange,
+    )
+    .with_context(|| messages.error_openbao_client_create_failed())?;
     check_openbao_reachable(
         &client,
         OPENBAO_API_WAIT_ATTEMPTS,
@@ -1348,6 +1351,7 @@ async fn run_init_inner(
 
     write_state_file(
         &args.openbao.openbao_url,
+        (!args.reinit_mode).then_some(args.openbao.openbao_allow_classical_key_exchange),
         &args.openbao.kv_mount,
         approles,
         &args.secrets_dir.secrets_dir,
@@ -1500,6 +1504,7 @@ async fn run_init_inner(
             audit_override,
             &https_url,
             &args.secrets_dir.secrets_dir,
+            args.openbao.openbao_allow_classical_key_exchange,
         );
         transition
             .run(
@@ -2065,8 +2070,10 @@ async fn fix_secrets_permissions(secrets_dir: &Path) -> Result<()> {
 /// Async because the state write is: publishing `state.json` costs
 /// three disk round trips, which `StateFile::save_async` keeps off the
 /// runtime thread `run_init_inner` runs on.
+#[allow(clippy::too_many_arguments)] // Init-time state snapshot carries distinct connection and rotation settings.
 pub(super) async fn write_state_file(
     openbao_url: &str,
+    allow_classical_key_exchange: Option<bool>,
     kv_mount: &str,
     approles: BTreeMap<String, String>,
     secrets_dir: &Path,
@@ -2077,6 +2084,7 @@ pub(super) async fn write_state_file(
     write_state_file_to(
         &StateFile::default_path(),
         openbao_url,
+        allow_classical_key_exchange,
         kv_mount,
         approles,
         secrets_dir,
@@ -2093,6 +2101,7 @@ pub(super) async fn write_state_file(
 async fn write_state_file_to(
     state_path: &Path,
     openbao_url: &str,
+    allow_classical_key_exchange: Option<bool>,
     kv_mount: &str,
     approles: BTreeMap<String, String>,
     secrets_dir: &Path,
@@ -2101,6 +2110,7 @@ async fn write_state_file_to(
     messages: &Messages,
 ) -> Result<()> {
     let (
+        recorded_classical_allowed,
         existing_services,
         existing_pending_service_adds,
         existing_openbao_bind_addr,
@@ -2116,6 +2126,7 @@ async fn write_state_file_to(
     ) = if state_path.exists() {
         let state = StateFile::load(state_path)?;
         (
+            state.openbao_allow_classical_key_exchange,
             state.services,
             state.pending_service_adds,
             state.openbao_bind_addr,
@@ -2131,6 +2142,7 @@ async fn write_state_file_to(
         )
     } else {
         (
+            false,
             BTreeMap::new(),
             BTreeMap::new(),
             None,
@@ -2159,6 +2171,8 @@ async fn write_state_file_to(
     let policy_map = AppRoleLabel::policy_map();
     let state = StateFile {
         openbao_url: openbao_url.to_string(),
+        openbao_allow_classical_key_exchange: allow_classical_key_exchange
+            .unwrap_or(recorded_classical_allowed),
         kv_mount: kv_mount.to_string(),
         secrets_dir: Some(secrets_dir.to_path_buf()),
         policies: policy_map,
@@ -3008,6 +3022,45 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn init_records_the_flag_and_reinit_preserves_the_recorded_value() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.json");
+        let messages = test_messages();
+        for (flag, expected) in [
+            (Some(true), true),
+            (None, true),
+            (Some(false), false),
+            (None, false),
+        ] {
+            write_state_file_to(
+                &path,
+                "https://example.invalid",
+                flag,
+                "secret",
+                BTreeMap::new(),
+                directory.path(),
+                &[],
+                "10m",
+                &messages,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                StateFile::load(&path)
+                    .unwrap()
+                    .openbao_allow_classical_key_exchange,
+                expected
+            );
+            assert_eq!(
+                std::fs::read_to_string(&path)
+                    .unwrap()
+                    .contains("openbao_allow_classical_key_exchange"),
+                expected
+            );
+        }
+    }
+
     /// Regression: `write_state_file_to` must propagate an error when an
     /// existing state file is corrupted, not silently replace it with a
     /// fresh state (which would erase stored `openbao_bind_addr`).
@@ -3020,6 +3073,7 @@ mod tests {
         let result = write_state_file_to(
             &state_path,
             "http://localhost:8200",
+            None,
             "secret",
             BTreeMap::new(),
             Path::new("secrets"),
@@ -3061,6 +3115,7 @@ mod tests {
         write_state_file_to(
             &state_path,
             "http://localhost:8200",
+            None,
             "secret",
             BTreeMap::new(),
             Path::new("secrets"),
@@ -3104,6 +3159,7 @@ mod tests {
         write_state_file_to(
             &state_path,
             "http://localhost:8200",
+            None,
             "secret",
             BTreeMap::new(),
             Path::new("secrets"),
@@ -3158,6 +3214,7 @@ mod tests {
         write_state_file_to(
             &state_path,
             "http://localhost:8200",
+            None,
             "secret",
             BTreeMap::new(),
             Path::new("secrets"),
@@ -3192,6 +3249,7 @@ mod tests {
         write_state_file_to(
             &state_path,
             "http://localhost:8200",
+            None,
             "secret",
             BTreeMap::new(),
             Path::new("secrets"),
@@ -3237,6 +3295,7 @@ mod tests {
         write_state_file_to(
             &state_path,
             "http://localhost:8200",
+            None,
             "secret",
             BTreeMap::new(),
             Path::new("secrets"),
@@ -3286,6 +3345,7 @@ mod tests {
         write_state_file_to(
             &state_path,
             "http://localhost:8200",
+            None,
             "secret",
             BTreeMap::new(),
             Path::new("secrets"),
@@ -3326,6 +3386,7 @@ mod tests {
         write_state_file_to(
             &state_path,
             "http://localhost:8200",
+            None,
             "secret",
             BTreeMap::new(),
             Path::new("secrets"),
@@ -3366,6 +3427,7 @@ mod tests {
         write_state_file_to(
             &state_path,
             "http://localhost:8200",
+            None,
             "secret",
             BTreeMap::new(),
             Path::new("secrets"),
@@ -3416,6 +3478,7 @@ mod tests {
         write_state_file_to(
             &state_path,
             "http://localhost:8200",
+            None,
             "secret",
             BTreeMap::new(),
             Path::new("secrets"),

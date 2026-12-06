@@ -1271,6 +1271,7 @@ esac
         .unwrap();
         let snapshot = crate::commands::reinit::snapshot_deployment_intent(&state_path).unwrap();
         let openbao = crate::cli::args::OpenBaoArgs {
+            openbao_allow_classical_key_exchange: false,
             openbao_url: "http://localhost:8200".to_string(),
             kv_mount: "secret".to_string(),
         };

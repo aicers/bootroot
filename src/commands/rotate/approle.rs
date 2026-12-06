@@ -1355,6 +1355,7 @@ mod tests {
     fn make_ctx(dir: &std::path::Path, docker: &Path) -> RotateContext {
         fs::write(dir.join(".env"), "BOOTROOT_INSTANCE=insight\n").expect("write .env");
         RotateContext {
+            openbao_allow_classical_key_exchange: false,
             openbao_url: String::new(),
             kv_mount: "secret".to_string(),
             compose_file: dir.join("docker-compose.yml"),

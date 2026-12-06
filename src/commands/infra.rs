@@ -552,6 +552,12 @@ pub(crate) async fn run_infra_up(args: &InfraUpArgs, messages: &Messages) -> Res
     // cert with `UnknownIssuer` on the reinit-recovery path where
     // OpenBao listens on `https://<non-loopback>:8200`.
     let effective_secrets_dir = resolve_effective_secrets_dir(&state_path, compose_dir);
+    let allowed = args.openbao_allow_classical_key_exchange
+        || if state_path.exists() {
+            StateFile::load(&state_path)?.openbao_allow_classical_key_exchange
+        } else {
+            false
+        };
     if let Some(path) = unseal_file.as_deref() {
         println!("{}", messages.warning_openbao_unseal_from_file());
         let keys = read_unseal_keys_from_file(path, messages)?;
@@ -559,6 +565,7 @@ pub(crate) async fn run_infra_up(args: &InfraUpArgs, messages: &Messages) -> Res
             &keys,
             &effective_openbao_url,
             effective_secrets_dir.as_deref(),
+            allowed,
             messages,
         )
         .await?;
@@ -568,6 +575,7 @@ pub(crate) async fn run_infra_up(args: &InfraUpArgs, messages: &Messages) -> Res
             &keys,
             &effective_openbao_url,
             effective_secrets_dir.as_deref(),
+            allowed,
             messages,
         )
         .await?;
@@ -577,6 +585,7 @@ pub(crate) async fn run_infra_up(args: &InfraUpArgs, messages: &Messages) -> Res
         maybe_interactive_unseal(
             &effective_openbao_url,
             effective_secrets_dir.as_deref(),
+            allowed,
             messages,
         )
         .await?;
@@ -1764,14 +1773,19 @@ fn resolve_effective_secrets_dir(state_path: &Path, compose_dir: &Path) -> Optio
 pub(crate) fn build_openbao_client(
     openbao_url: &str,
     secrets_dir: Option<&Path>,
+    allow_classical_key_exchange: bool,
     messages: &Messages,
 ) -> Result<OpenBaoClient> {
     if let Some(dir) = secrets_dir {
-        OpenBaoClient::with_local_trust(openbao_url, dir)
+        OpenBaoClient::with_local_trust(openbao_url, dir, allow_classical_key_exchange)
             .with_context(|| messages.error_openbao_client_create_failed())
     } else {
-        OpenBaoClient::new(openbao_url)
-            .with_context(|| messages.error_openbao_client_create_failed())
+        (if allow_classical_key_exchange {
+            OpenBaoClient::new_allowing_classical_key_exchange(openbao_url)
+        } else {
+            OpenBaoClient::new(openbao_url)
+        })
+        .with_context(|| messages.error_openbao_client_create_failed())
     }
 }
 
@@ -1810,7 +1824,9 @@ pub(crate) async fn wait_for_openbao_api_reachable_within(
         match client.seal_status().await {
             Ok(_) => return Ok(()),
             Err(err) => {
-                if attempt + 1 == attempts {
+                if bootroot::tls::external::is_identified_handshake_failure(&err)
+                    || attempt + 1 == attempts
+                {
                     return Err(err).with_context(|| messages.error_openbao_seal_status_failed());
                 }
             }
@@ -1852,14 +1868,31 @@ async fn wait_for_openbao_active_within(
     // The budget bounds the whole wait, in-flight requests included: one
     // request to a listener that accepts and stalls lasts as long as the
     // client's request timeout, which is longer than the delay by far.
+    let mut last_external_error = None;
     let poll = async {
-        while !matches!(client.is_active().await, Ok(true)) {
+        loop {
+            match client.is_active().await {
+                Ok(true) => return Ok(()),
+                Ok(false) => last_external_error = None,
+                Err(error) if bootroot::tls::external::is_identified_handshake_failure(&error) => {
+                    return Err(error);
+                }
+                Err(error) => {
+                    if bootroot::tls::external::external_tls_failure(&error).is_some() {
+                        last_external_error = Some(error);
+                    }
+                }
+            }
             tokio::time::sleep(delay).await;
         }
     };
-    tokio::time::timeout(budget, poll)
-        .await
-        .map_err(|_| anyhow::anyhow!(messages.error_openbao_not_active()))
+    match tokio::time::timeout(budget, poll).await {
+        Ok(result) => result,
+        Err(_) => match last_external_error {
+            Some(error) => Err(error).with_context(|| messages.error_openbao_not_active()),
+            None => Err(anyhow::anyhow!(messages.error_openbao_not_active())),
+        },
+    }
 }
 
 /// Unseals `OpenBao` with `keys`, read from a key file by the caller.
@@ -1867,9 +1900,15 @@ async fn auto_unseal_openbao(
     keys: &[String],
     openbao_url: &str,
     secrets_dir: Option<&Path>,
+    allow_classical_key_exchange: bool,
     messages: &Messages,
 ) -> Result<()> {
-    let client = build_openbao_client(openbao_url, secrets_dir, messages)?;
+    let client = build_openbao_client(
+        openbao_url,
+        secrets_dir,
+        allow_classical_key_exchange,
+        messages,
+    )?;
 
     // `docker compose up -d` returns once the container is Started, not
     // when the OpenBao listener is bound.  Poll a public endpoint until
@@ -1913,9 +1952,15 @@ async fn auto_unseal_openbao(
 async fn maybe_interactive_unseal(
     openbao_url: &str,
     secrets_dir: Option<&Path>,
+    allow_classical_key_exchange: bool,
     messages: &Messages,
 ) -> Result<()> {
-    let client = build_openbao_client(openbao_url, secrets_dir, messages)?;
+    let client = build_openbao_client(
+        openbao_url,
+        secrets_dir,
+        allow_classical_key_exchange,
+        messages,
+    )?;
 
     // See `auto_unseal_openbao` — the OpenBao listener can be slower
     // than `docker compose up -d` returning, so wait for the API to
@@ -3982,6 +4027,7 @@ mod tests {
     /// can set just the ones it exercises.
     fn install_args(compose_file: PathBuf) -> InfraInstallArgs {
         InfraInstallArgs {
+            openbao_allow_classical_key_exchange: false,
             compose_file: crate::cli::args::ComposeFileArgs { compose_file },
             instance_name: None,
             services: default_infra_services(),
@@ -4919,6 +4965,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state_path = dir.path().join("state.json");
         let state = StateFile {
+            openbao_allow_classical_key_exchange: true,
             openbao_url: "http://localhost:8200".to_string(),
             kv_mount: "secret".to_string(),
             ..Default::default()
@@ -4928,6 +4975,7 @@ mod tests {
         sync_state_openbao_url_to(&state_path, "http://localhost:18200", &messages).unwrap();
 
         let reloaded = StateFile::load(&state_path).unwrap();
+        assert!(reloaded.openbao_allow_classical_key_exchange);
         assert_eq!(reloaded.openbao_url, "http://localhost:18200");
     }
 
@@ -7465,6 +7513,7 @@ tls_key_path = \"/app/bootroot-http01/tls/server.key\"
         std::fs::write(&compose_path, "services:\n  openbao:\n    image: openbao\n").unwrap();
 
         let args = InfraInstallArgs {
+            openbao_allow_classical_key_exchange: false,
             compose_file: ComposeFileArgs {
                 compose_file: compose_path,
             },
@@ -7893,6 +7942,86 @@ tls_key_path = \"/app/bootroot-http01/tls/server.key\"
         assert_eq!(
             intent.san(),
             bootroot::registrar::registrar_internal_identity(REGISTRAR_HOST, REGISTRAR_DOMAIN)
+        );
+    }
+}
+
+#[cfg(test)]
+mod external_retry_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn identified_handshake_failure_ends_listener_and_active_waits() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use tokio::io::AsyncReadExt as _;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("https://{}", listener.local_addr().unwrap());
+        let connections = Arc::new(AtomicUsize::new(0));
+        let count = connections.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut hello = [0; 8192];
+                assert!(stream.read(&mut hello).await.unwrap() > 0);
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let client = OpenBaoClient::new(&url).unwrap();
+        let messages = crate::i18n::test_messages();
+        let error =
+            wait_for_openbao_api_reachable_within(&client, 4, Duration::from_secs(1), &messages)
+                .await
+                .unwrap_err();
+        assert!(
+            bootroot::tls::external::is_identified_handshake_failure(&error),
+            "{error:?}"
+        );
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
+        let error = wait_for_openbao_active_within(
+            &client,
+            Duration::from_secs(10),
+            Duration::from_secs(1),
+            &messages,
+        )
+        .await
+        .unwrap_err();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(
+            bootroot::tls::external::is_identified_handshake_failure(&error),
+            "{error:?}"
+        );
+        assert_eq!(connections.load(Ordering::SeqCst), 2);
+    }
+}
+
+#[cfg(test)]
+mod external_active_failure_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn active_wait_keeps_a_tcp_failure_classified_when_its_budget_expires() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("https://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let client = OpenBaoClient::new(&url).unwrap();
+        let start = tokio::time::Instant::now();
+        let error = wait_for_openbao_active_within(
+            &client,
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            &crate::i18n::test_messages(),
+        )
+        .await
+        .unwrap_err();
+        assert!(start.elapsed() >= Duration::from_secs(1));
+        assert_eq!(
+            bootroot::tls::external::external_tls_failure(&error)
+                .unwrap()
+                .cause(),
+            bootroot::tls::external::ExternalTlsCause::Connect
         );
     }
 }

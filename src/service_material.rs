@@ -625,29 +625,78 @@ impl TeardownReport {
 /// service-material set. Neither includes a registrar binding — a
 /// binding outlives the material it covers and is deleted separately,
 /// only after this report reports aggregate success.
+///
+/// # Panics
+/// Panics if the unchecked path propagates an error, which its reporting
+/// policy prevents: every failure is recorded in the returned report.
 pub async fn teardown_service_material(
     client: &OpenBaoClient,
     kv_mount: &str,
     registration_id: &str,
     kv_suffixes: &[&str],
 ) -> TeardownReport {
-    let mut report = TeardownReport::default();
+    teardown_service_material_inner(client, kv_mount, registration_id, kv_suffixes, false)
+        .await
+        .expect("the unchecked teardown always returns its per-resource report")
+}
 
+/// Tears down service material while preserving external transport errors for the CLI.
+///
+/// Internal failures retain the per-resource reporting of [`teardown_service_material`].
+/// An identified external handshake failure ends immediately; other external
+/// failures are raised after all resources have been attempted.
+///
+/// # Errors
+/// Returns a classified external transport failure if any resource request failed with one.
+pub async fn teardown_service_material_checked(
+    client: &OpenBaoClient,
+    kv_mount: &str,
+    registration_id: &str,
+    kv_suffixes: &[&str],
+) -> Result<TeardownReport> {
+    teardown_service_material_inner(client, kv_mount, registration_id, kv_suffixes, true).await
+}
+
+async fn teardown_service_material_inner(
+    client: &OpenBaoClient,
+    kv_mount: &str,
+    registration_id: &str,
+    kv_suffixes: &[&str],
+    classify_external: bool,
+) -> Result<TeardownReport> {
+    let mut report = TeardownReport::default();
+    let mut external_error = None;
+    let mut record = |resource, result: Result<bool>| -> Result<()> {
+        if let Err(error) = result {
+            if classify_external && crate::tls::external::external_tls_failure(&error).is_some() {
+                if crate::tls::external::is_identified_handshake_failure(&error) {
+                    return Err(error);
+                }
+                report.record(resource, Err(anyhow::anyhow!(format!("{error:#}"))));
+                external_error.get_or_insert(error);
+            } else {
+                report.record(resource, Err(error));
+            }
+        } else {
+            report.record(resource, result);
+        }
+        Ok(())
+    };
     for suffix in kv_suffixes {
         let path = service_kv_path(registration_id, suffix);
         let result = delete_kv_if_present(client, kv_mount, &path).await;
-        report.record(ServiceResource::Kv(path), result);
+        record(ServiceResource::Kv(path), result)?;
     }
-
     let role_name = service_role_name(registration_id);
     let result = delete_approle_if_present(client, &role_name).await;
-    report.record(ServiceResource::AppRole(role_name), result);
-
+    record(ServiceResource::AppRole(role_name), result)?;
     let policy_name = service_policy_name(registration_id);
     let result = delete_policy_if_present(client, &policy_name).await;
-    report.record(ServiceResource::Policy(policy_name), result);
-
-    report
+    record(ServiceResource::Policy(policy_name), result)?;
+    match external_error {
+        Some(error) => Err(error),
+        None => Ok(report),
+    }
 }
 
 /// Returns the registration ids whose KV subtree carries a registrar
@@ -1209,5 +1258,49 @@ mod tests {
             .await
             .expect("lists");
         assert_eq!(ids, vec!["alpha", "mid", "zeta"]);
+    }
+}
+
+#[cfg(test)]
+mod external_transport_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn checked_teardown_preserves_external_error_and_stops_an_identified_handshake() {
+        use tokio::io::AsyncReadExt as _;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("https://{}", listener.local_addr().unwrap());
+        let connections = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = connections.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                assert!(stream.read(&mut [0; 8192]).await.unwrap() > 0);
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        let mut client = OpenBaoClient::new(&url).unwrap();
+        client.set_token("fixture-token");
+        let error = teardown_service_material_checked(
+            &client,
+            "secret",
+            "fixture",
+            &["trust", "secret_id"],
+        )
+        .await
+        .unwrap_err();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert_eq!(connections.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(
+            crate::tls::external::is_identified_handshake_failure(&error),
+            "{error:?}"
+        );
+        assert_eq!(
+            crate::tls::external::external_tls_failure(&error)
+                .unwrap()
+                .cause(),
+            crate::tls::external::ExternalTlsCause::Handshake
+        );
     }
 }

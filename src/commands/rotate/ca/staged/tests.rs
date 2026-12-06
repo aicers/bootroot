@@ -161,6 +161,7 @@ impl Rig {
         write_self_contained_fake_docker(&docker, &docker_log);
         fs::write(&docker_log, "").expect("seed docker log");
         let ctx = RotateContext {
+            openbao_allow_classical_key_exchange: false,
             openbao_url: String::new(),
             kv_mount: "secret".to_string(),
             compose_file: dir.path().join("docker-compose.yml"),
@@ -1620,6 +1621,7 @@ fn write_inspect_failing_docker(path: &Path, stderr: &str) {
 /// The rig's context with `docker` in place of its fake.
 fn ctx_with_docker(rig: &Rig, docker: PathBuf) -> RotateContext {
     RotateContext {
+        openbao_allow_classical_key_exchange: false,
         docker,
         openbao_url: String::new(),
         kv_mount: rig.ctx.kv_mount.clone(),
@@ -1874,9 +1876,12 @@ async fn ca_key_resume_reaches_openbao_serving_an_old_generation_leaf() {
         rig.ctx.openbao_url = format!("https://localhost:{port}");
 
         if moves == 4 {
-            let live_only =
-                OpenBaoClient::with_local_trust(&rig.ctx.openbao_url, rig.ctx.paths.secrets_dir())
-                    .expect("live-trust client");
+            let live_only = OpenBaoClient::with_local_trust(
+                &rig.ctx.openbao_url,
+                rig.ctx.paths.secrets_dir(),
+                false,
+            )
+            .expect("live-trust client");
             live_only
                 .health_check()
                 .await

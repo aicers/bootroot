@@ -1757,6 +1757,7 @@ pub(super) mod test_support {
     pub(in crate::commands::init::steps) fn default_init_args() -> InitArgs {
         InitArgs {
             openbao: crate::cli::args::OpenBaoArgs {
+                openbao_allow_classical_key_exchange: false,
                 openbao_url: "http://localhost:8200".to_string(),
                 kv_mount: "secret".to_string(),
             },

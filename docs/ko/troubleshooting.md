@@ -64,6 +64,9 @@
 
 ### OpenBao 관련
 
+공개 루트 연결 오류는
+[외부 TLS 실패](#외부-acme-또는-openbao의-tls-핸드셰이크-실패)를 참고하세요.
+
 - OpenBao가 `sealed` 상태인지 확인하고, 필요 시 unseal 후 재시도
 - root token/AppRole 자격증명이 유효한지 확인
 - KV v2 마운트(`secret` 기본값)가 실제로 존재하는지 확인
@@ -352,6 +355,9 @@ bootroot service add \
 
 ### ACME 디렉터리 재시도 반복
 
+핸드셰이크, 인증서, TCP 메시지는
+[외부 TLS 실패](#외부-acme-또는-openbao의-tls-핸드셰이크-실패)를 참고하세요.
+
 - `server` URL이 `https://`인지 확인 (`http://` 거부)
 - 시스템 trust 또는 `trust.ca_bundle_path`가 올바른지 확인
 - 검증은 끌 수 없습니다. trust 앵커, 인증서 SAN, 시계를 바로잡습니다.
@@ -429,6 +435,37 @@ bootroot rotate registrar-internal-credential
 
 ### 발급 직후 호환성 자동 강화 실패
 
+## 외부 ACME 또는 OpenBao의 TLS 핸드셰이크 실패
+
+공개 루트 ACME와 OpenBao 연결은 기본적으로 TLS 1.3의 X25519MLKEM768만
+제시합니다. 기존 외부 서버나 TLS 검사 릴레이가 이 프로필을 거부하면 운영자가
+고전 키 교환을 허용할 때까지 실패합니다. 자동 fallback은 없으며 인증서 검증은
+항상 유지됩니다.
+
+오류 출력은 다음 세 원인을 구분합니다. 괄호 안에는 전송 계층의 상세 원인이 나옵니다.
+
+- `<host>와(과)의 TLS 핸드셰이크 실패`: 서버가 TLS 1.3과 양자내성 키 교환
+  X25519MLKEM768을 받지 않을 수 있습니다. `trust.ca_bundle_path`가 없는
+  ACME 연결은 `agent.toml`의 `[trust]` 아래에
+  `allow_classical_key_exchange = true`를 설정하고 다시 읽어 들이세요.
+  로컬 CA 번들이 없는 OpenBao는 `--openbao-allow-classical-key-exchange`를
+  지정하세요. `bootroot init`은 이후 명령에서 사용하도록
+  `state.json`의 `openbao_allow_classical_key_exchange`에 기록합니다.
+  플래그 없이 `init`을 다시 실행하면 기록된 값을 해제합니다.
+  이미 고전 키 교환을 허용한 연결의 오류에는 opt-in 안내가 붙지 않습니다.
+- `<host>의 인증서 검증 실패`: trust 앵커, SAN, 시계를 바로잡으세요.
+  두 설정 모두 인증서 검증을 완화하지 않습니다.
+- `<host>에 연결할 수 없습니다`: DNS, 서버 리스너, 네트워크 경로를 확인하세요.
+
+원인이 확인된 핸드셰이크 실패는 디렉터리 조회, 발급, OpenBao 기동 대기에서
+재시도 없이 즉시 반환합니다. 인증서 및 TCP 오류와 원인 불명 연결 오류는 기존
+재시도 정책을 유지하며, 데몬의 다음 예약 갱신 확인도 그대로 실행됩니다.
+에이전트는 발급 실패 로그에 분류된 메시지를 남깁니다. `--oneshot`은 stderr에도
+출력하고 1로 종료합니다. CLI 명령은 선택한 언어로 오류를 출력하고 1로 종료합니다.
+
+배포 번들이나 핀이 있으면 항상 기본 프로필을 사용하므로 opt-in은 효과가 없습니다.
+OpenBao가 로컬 번들과 공개 루트를 함께 신뢰하는 연결도 같습니다. HTTP는 평문입니다.
+
 ## OpenBao, HTTP-01 관리자 API 또는 registrar 엔드포인트가 클라이언트를 거부하는 경우
 
 OpenBao의 TLS 리스너, TLS를 제공할 때의 HTTP-01 리스폰더 관리자 API 및
@@ -469,9 +506,12 @@ bootroot 자체 클라이언트는 step-ca에 X25519MLKEM768만 제시하므로 
 X25519MLKEM768만 제시합니다. `with_local_trust`가 로컬 번들을 찾은 경우에는
 공개 CA가 서명한 OpenBao도 이 프로필을 지원해야 합니다. 사용자 지정 번들로
 신뢰하는 TLS 프록시에도 같은 조건이 적용됩니다. 공개 루트만 신뢰하는 외부
-클라이언트는 라이브러리 기본값을 유지합니다. `trust.ca_bundle_path`가 없는
-공개 ACME 클라이언트, `OpenBaoClient::new`, 로컬 번들이 없는
-`OpenBaoClient::with_local_trust`가 해당합니다. 평문 HTTP는 바뀌지 않습니다.
+클라이언트도 이 프로필을 기본으로 사용합니다. 공개 루트 ACME는 `[trust]`의
+`allow_classical_key_exchange = true`, 로컬 번들이 없는 OpenBao는
+`--openbao-allow-classical-key-exchange` 또는 기록된
+`openbao_allow_classical_key_exchange`로 연결별 라이브러리 기본값을
+허용할 수 있습니다. 평문 HTTP는 바뀌지 않습니다.
+[외부 TLS 실패](#외부-acme-또는-openbao의-tls-핸드셰이크-실패)를 참고하세요.
 
 해결 방법은 이 그룹을 제시하는 클라이언트를 쓰는 것입니다. 이번 릴리스의
 bootroot 바이너리, OpenSSL 3.5 이상이나 Go 1.24 이상으로 만든 도구가 해당합니다.

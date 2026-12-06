@@ -195,6 +195,7 @@ fn staged_path(live: &Path) -> PathBuf {
 #[derive(Debug)]
 pub(super) struct RotateContext {
     pub(super) openbao_url: String,
+    pub(super) openbao_allow_classical_key_exchange: bool,
     pub(super) kv_mount: String,
     pub(super) compose_file: PathBuf,
     pub(super) state: StateFile,
@@ -274,6 +275,8 @@ async fn run_rotate_with_exec(
         .parent()
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
     let mut ctx = RotateContext {
+        openbao_allow_classical_key_exchange: args.openbao.openbao_allow_classical_key_exchange
+            || state.openbao_allow_classical_key_exchange,
         openbao_url,
         kv_mount,
         compose_file: args.compose.compose_file.clone(),
@@ -451,8 +454,12 @@ async fn rotate_openbao_client(
             .with_context(|| messages.error_openbao_client_create_failed())?;
         return Ok(OpenBaoClient::with_client(&ctx.openbao_url, client));
     }
-    OpenBaoClient::with_local_trust(&ctx.openbao_url, ctx.paths.secrets_dir())
-        .with_context(|| messages.error_openbao_client_create_failed())
+    OpenBaoClient::with_local_trust(
+        &ctx.openbao_url,
+        ctx.paths.secrets_dir(),
+        ctx.openbao_allow_classical_key_exchange,
+    )
+    .with_context(|| messages.error_openbao_client_create_failed())
 }
 
 /// Test harness for the `rotate` commands that shell out to `docker`.

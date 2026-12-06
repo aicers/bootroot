@@ -8,7 +8,7 @@ use super::{Locale, localized};
 ///
 /// For an `https://` URL the caller must provide the PEM of the private CA
 /// that signed the `OpenBao` leaf certificate; without it the TLS handshake
-/// would only trust the Mozilla webpki roots and fail. For an `http://` URL
+/// would use the OS trust store and fail. For an `http://` URL
 /// no CA bundle is needed and one is not required.
 ///
 /// `pins` restricts the HTTPS trust anchors to the pinned subset of the

@@ -372,6 +372,15 @@ pub(crate) struct OpenBaoArgs {
     #[arg(long, default_value = DEFAULT_OPENBAO_URL)]
     pub(crate) openbao_url: String,
 
+    /// Allows classical key exchange (library defaults: X25519MLKEM768 first,
+    /// then classical groups, TLS 1.2 or later) for HTTPS `OpenBao` verified
+    /// against the OS trust store, only while no local CA bundle exists under
+    /// `<secrets_dir>/certs/`. Once the bundle exists the connection always uses
+    /// X25519MLKEM768 over TLS 1.3. Has no effect on HTTP. `bootroot init`
+    /// records this setting in state.json for later commands.
+    #[arg(long)]
+    pub(crate) openbao_allow_classical_key_exchange: bool,
+
     /// `OpenBao` KV mount path (KV v2)
     #[arg(long, default_value = DEFAULT_KV_MOUNT)]
     pub(crate) kv_mount: String,
@@ -382,6 +391,15 @@ pub(crate) struct OpenBaoOverrideArgs {
     /// `OpenBao` API URL override
     #[arg(long)]
     pub(crate) openbao_url: Option<String>,
+
+    /// Allows classical key exchange (library defaults: X25519MLKEM768 first,
+    /// then classical groups, TLS 1.2 or later) for HTTPS `OpenBao` verified
+    /// against the OS trust store, only while no local CA bundle exists under
+    /// `<secrets_dir>/certs/`. Once the bundle exists the connection always uses
+    /// X25519MLKEM768 over TLS 1.3. Has no effect on HTTP. `bootroot init`
+    /// records this setting in state.json for later commands.
+    #[arg(long)]
+    pub(crate) openbao_allow_classical_key_exchange: bool,
 
     /// `OpenBao` KV mount path override (KV v2)
     #[arg(long)]
@@ -1013,6 +1031,15 @@ pub(crate) struct InfraUpArgs {
     #[arg(long, default_value = DEFAULT_OPENBAO_URL)]
     pub(crate) openbao_url: String,
 
+    /// Allows classical key exchange (library defaults: X25519MLKEM768 first,
+    /// then classical groups, TLS 1.2 or later) for HTTPS `OpenBao` verified
+    /// against the OS trust store, only while no local CA bundle exists under
+    /// `<secrets_dir>/certs/`. Once the bundle exists the connection always uses
+    /// X25519MLKEM768 over TLS 1.3. Has no effect on HTTP. `bootroot init`
+    /// records this setting in state.json for later commands.
+    #[arg(long)]
+    pub(crate) openbao_allow_classical_key_exchange: bool,
+
     /// Auto-unseal `OpenBao` from file (dev/test only)
     #[arg(long, env = "OPENBAO_UNSEAL_FILE")]
     pub(crate) openbao_unseal_from_file: Option<PathBuf>,
@@ -1059,6 +1086,15 @@ pub(crate) struct InfraInstallArgs {
     /// `OpenBao` API URL
     #[arg(long, default_value = DEFAULT_OPENBAO_URL)]
     pub(crate) openbao_url: String,
+
+    /// Allows classical key exchange (library defaults: X25519MLKEM768 first,
+    /// then classical groups, TLS 1.2 or later) for HTTPS `OpenBao` verified
+    /// against the OS trust store, only while no local CA bundle exists under
+    /// `<secrets_dir>/certs/`. Once the bundle exists the connection always uses
+    /// X25519MLKEM768 over TLS 1.3. Has no effect on HTTP. `bootroot init`
+    /// records this setting in state.json for later commands.
+    #[arg(long)]
+    pub(crate) openbao_allow_classical_key_exchange: bool,
 
     /// Bind `OpenBao` to a non-loopback address (requires TLS).
     /// Format: `<IP>:<port>`, e.g. `192.168.1.10:8200`
@@ -3911,6 +3947,46 @@ mod tests {
                 assert_eq!(args.post_renew_arg, vec!["-HUP", "-f", "review"]);
             }
             _ => panic!("expected service add"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod external_profile_tests {
+    use super::*;
+
+    #[test]
+    fn every_openbao_url_command_accepts_the_classical_opt_in() {
+        for command in [
+            vec!["init"],
+            vec!["reinit"],
+            vec!["status"],
+            vec!["infra", "up"],
+            vec!["infra", "install"],
+            vec!["rotate", "force-reissue", "--registration-id", "fixture"],
+        ] {
+            let mut args = vec!["bootroot"];
+            args.extend(command);
+            if args.get(1) == Some(&"rotate") {
+                args.insert(2, "--openbao-allow-classical-key-exchange");
+            } else {
+                args.push("--openbao-allow-classical-key-exchange");
+            }
+            let cli = Cli::try_parse_from(args).unwrap();
+            let allowed = match cli.command {
+                CliCommand::Init(args) => args.openbao.openbao_allow_classical_key_exchange,
+                CliCommand::Reinit(args) => args.openbao.openbao_allow_classical_key_exchange,
+                CliCommand::Status(args) => args.openbao.openbao_allow_classical_key_exchange,
+                CliCommand::Infra(InfraCommand::Up(args)) => {
+                    args.openbao_allow_classical_key_exchange
+                }
+                CliCommand::Infra(InfraCommand::Install(args)) => {
+                    args.openbao_allow_classical_key_exchange
+                }
+                CliCommand::Rotate(args) => args.openbao.openbao_allow_classical_key_exchange,
+                _ => unreachable!(),
+            };
+            assert!(allowed);
         }
     }
 }

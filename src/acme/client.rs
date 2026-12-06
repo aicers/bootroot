@@ -207,6 +207,7 @@ struct Directory {
 
 pub(crate) struct AcmeClient {
     client: Client,
+    external_classical_allowed: Option<bool>,
     directory_url: String,
     directory: Option<Directory>,
     key_pair: EcdsaKeyPair,
@@ -265,6 +266,9 @@ impl AcmeClient {
         };
 
         Ok(Self {
+            external_classical_allowed: (bootstrap_pins.is_none()
+                && trust.ca_bundle_path.is_none())
+            .then_some(trust.allow_classical_key_exchange),
             client,
             directory_url,
             directory: None,
@@ -275,6 +279,17 @@ impl AcmeClient {
             directory_fetch_base_delay_secs: settings.directory_fetch_base_delay_secs,
             directory_fetch_max_delay_secs: settings.directory_fetch_max_delay_secs,
         })
+    }
+
+    fn transport_error(&self, error: reqwest::Error) -> anyhow::Error {
+        match self.external_classical_allowed {
+            Some(allowed) => crate::tls::external::classify_external_error(
+                error,
+                crate::tls::external::ExternalPeer::Acme,
+                allowed,
+            ),
+            None => error.into(),
+        }
     }
 
     fn b64(data: &[u8]) -> String {
@@ -294,7 +309,12 @@ impl AcmeClient {
         let mut last_err = None;
         let mut delay_secs = self.directory_fetch_base_delay_secs;
         for attempt in 1..=self.directory_fetch_attempts {
-            let resp = self.client.get(directory_url.clone()).send().await;
+            let resp = self
+                .client
+                .get(directory_url.clone())
+                .send()
+                .await
+                .map_err(|error| self.transport_error(error));
             match resp {
                 Ok(resp) => match resp.json::<Directory>().await {
                     Ok(dir) => {
@@ -306,7 +326,10 @@ impl AcmeClient {
                     }
                 },
                 Err(err) => {
-                    last_err = Some(err.into());
+                    if crate::tls::external::is_identified_handshake_failure(&err) {
+                        return Err(err);
+                    }
+                    last_err = Some(err);
                 }
             }
 
@@ -341,7 +364,12 @@ impl AcmeClient {
             .ok_or_else(|| anyhow::anyhow!("Directory not loaded"))?;
 
         let nonce_url = Self::enforce_https(&dir.nonce)?;
-        let resp = self.client.head(nonce_url).send().await?;
+        let resp = self
+            .client
+            .head(nonce_url)
+            .send()
+            .await
+            .map_err(|error| self.transport_error(error))?;
         let nonce = resp
             .headers()
             .get(HEADER_REPLAY_NONCE)
@@ -652,7 +680,8 @@ impl AcmeClient {
             .header("Content-Type", CONTENT_TYPE_JOSE_JSON)
             .json(&body)
             .send()
-            .await?;
+            .await
+            .map_err(|error| self.transport_error(error))?;
         Ok(resp)
     }
 
@@ -1479,6 +1508,7 @@ mod tests {
             let dir = tempfile::tempdir().context("tempdir")?;
             let bundle_path = write_ca_bundle(&server.cert_pem, &dir)?;
             let trust = TrustSettings {
+                allow_classical_key_exchange: false,
                 ca_bundle_path: Some(bundle_path),
                 trusted_ca_sha256: vec![sha256_hex(&server.cert_der)],
             };
@@ -1497,6 +1527,7 @@ mod tests {
         async fn bootstrap_accepts_a_presented_pinned_anchor() -> Result<()> {
             let server = start_tls_server().await?;
             let trust = TrustSettings {
+                allow_classical_key_exchange: false,
                 ca_bundle_path: Some("/not/read/by/bootstrap.pem".into()),
                 trusted_ca_sha256: vec![sha256_hex(&server.cert_der)],
             };
@@ -1557,6 +1588,7 @@ mod tests {
             let dir = tempfile::tempdir().context("tempdir")?;
             let bundle_path = write_ca_bundle(&server.cert_pem, &dir)?;
             let trust = TrustSettings {
+                allow_classical_key_exchange: false,
                 ca_bundle_path: Some(bundle_path),
                 trusted_ca_sha256: vec!["00".repeat(32)],
             };
@@ -1570,5 +1602,83 @@ mod tests {
             server.handle.abort();
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod external_retry_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    fn settings() -> AcmeSettings {
+        AcmeSettings {
+            directory_fetch_attempts: 4,
+            directory_fetch_base_delay_secs: 1,
+            directory_fetch_max_delay_secs: 1,
+            poll_attempts: 1,
+            poll_interval_secs: 1,
+            account_key_path: None,
+            http_responder_url: "http://localhost".to_owned(),
+            http_responder_hmac: "fixture".into(),
+            http_responder_timeout_secs: 1,
+            http_responder_token_ttl_secs: 1,
+        }
+    }
+
+    #[tokio::test]
+    async fn identified_handshake_failure_stops_directory_fetch() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("https://{}", listener.local_addr().unwrap());
+        let connections = Arc::new(AtomicUsize::new(0));
+        let count = connections.clone();
+        let fixture = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519];
+        let server = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![fixture.cert.der().clone()],
+                rustls::pki_types::PrivatePkcs8KeyDer::from(fixture.signing_key.serialize_der())
+                    .into(),
+            )
+            .unwrap();
+        let task = tokio::spawn(async move {
+            let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server));
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                count.fetch_add(1, Ordering::SeqCst);
+                assert!(acceptor.accept(stream).await.is_err());
+            }
+        });
+        let mut client = AcmeClient::new(url, &settings(), &TrustSettings::default()).unwrap();
+        let error = client.fetch_directory().await.unwrap_err();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(
+            crate::tls::external::is_identified_handshake_failure(&error),
+            "{error:?}"
+        );
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tcp_failure_keeps_directory_retries() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("https://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let mut client = AcmeClient::new(url, &settings(), &TrustSettings::default()).unwrap();
+        let start = tokio::time::Instant::now();
+        let error = client.fetch_directory().await.unwrap_err();
+        assert_eq!(
+            crate::tls::external::external_tls_failure(&error)
+                .unwrap()
+                .cause(),
+            crate::tls::external::ExternalTlsCause::Connect
+        );
+        assert_eq!(start.elapsed(), std::time::Duration::from_secs(3));
     }
 }

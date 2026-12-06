@@ -62,6 +62,9 @@ same mistake in the other direction.
 
 ### OpenBao failures
 
+For public-root connections, see
+[External TLS failures](#external-acme-or-openbao-tls-handshake-failures).
+
 - Check whether OpenBao is still `sealed` and unseal if needed
 - Verify root token/AppRole credentials
 - Confirm KV v2 mount exists (default `secret`)
@@ -357,6 +360,9 @@ older builds, add `http_responder_hmac` to the `[acme]` section of
 
 ### Repeated ACME directory retries
 
+See [External TLS failures](#external-acme-or-openbao-tls-handshake-failures)
+for the classified handshake, certificate and TCP messages.
+
 - Ensure `server` URL is `https://` (`http://` is rejected)
 - Validate system trust or `trust.ca_bundle_path`
 - Verification cannot be turned off: fix the trust anchors, the certificate's
@@ -432,6 +438,39 @@ certificate lifetime (24 hours by default) of the upgrade and the same
 command migrates it. See
 [The bootroot-internal credential](operations.md#the-bootroot-internal-credential).
 
+## External ACME or OpenBao TLS handshake failures
+
+Public-root ACME and OpenBao connections now default to X25519MLKEM768
+alone over TLS 1.3. Existing external endpoints or TLS-inspecting relays
+that refuse this profile fail until the operator allows classical key exchange.
+There is no automatic fallback, and certificate verification stays enabled.
+
+The error output distinguishes three causes (the detail in parentheses
+comes from the transport):
+
+- `TLS handshake with <host> failed`: the server may not accept TLS 1.3 with
+  the post-quantum key exchange X25519MLKEM768. For ACME without
+  `trust.ca_bundle_path`, set `allow_classical_key_exchange = true` under
+  `[trust]` in `agent.toml` and reload it. For OpenBao without a local CA
+  bundle, pass `--openbao-allow-classical-key-exchange`; `bootroot init`
+  records it as `openbao_allow_classical_key_exchange` in `state.json` for
+  later commands. Re-run `init` without the flag to clear the recorded value.
+  With classical key exchange already allowed the error has no opt-in hint.
+- `Certificate verification failed for <host>`: fix trust anchors, SANs or
+  the clock. Neither setting relaxes verification.
+- `Could not connect to <host>`: check DNS, the listener and network path.
+
+An identified handshake failure is returned at once without a directory,
+issuance or OpenBao startup retry. Certificate and TCP failures, and
+unclassified connect failures, keep their existing retry policy. The daemon's
+next scheduled renewal check still runs. The agent logs the classified
+message on issuance failure; `--oneshot` also writes it to stderr and exits 1.
+CLI commands show it in their selected language and exit 1.
+
+A deployment bundle or pins always requires the default profile; the opt-in
+has no effect there, including when OpenBao trusts local and public roots
+together. HTTP remains plaintext.
+
 ## A client is refused by OpenBao, the HTTP-01 admin API or the registrar endpoint
 
 OpenBao's TLS listener, the HTTP-01 responder's admin API when it serves
@@ -473,10 +512,13 @@ All bootroot clients trusting a deployment CA bundle or pins offer only
 X25519MLKEM768 over TLS 1.3. This includes a publicly trusted OpenBao when
 `with_local_trust` finds a local bundle: that server, or a TLS proxy trusted
 through a custom bundle, must support this profile too. External clients
-trusting only public roots keep the library defaults: public ACME clients
-without `trust.ca_bundle_path`, `OpenBaoClient::new`, and
-`OpenBaoClient::with_local_trust` without a local bundle. Plain HTTP is
-unchanged.
+trusting only public roots also default to this profile.
+An operator can allow library defaults per connection: `[trust]`
+`allow_classical_key_exchange = true` for public-root ACME, or
+`--openbao-allow-classical-key-exchange` / the recorded
+`openbao_allow_classical_key_exchange` for OpenBao without a local bundle.
+Plain HTTP is unchanged. See
+[External TLS failures](#external-acme-or-openbao-tls-handshake-failures).
 
 The remedy is a client that offers the group: bootroot's binaries of this
 release, or a tool built on OpenSSL 3.5 or later or Go 1.24 or later. To check

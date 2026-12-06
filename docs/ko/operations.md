@@ -3786,7 +3786,8 @@ bootroot rotate \
 - 응답에 체인이 없으면 CA 번들은 갱신하지 않으며 로그에 경고를 남깁니다.
 - bootroot-agent는 기본적으로 ACME 서버(step-ca)의 TLS 인증서를
   검증합니다. trust 설정이 있으면 관리되는 번들과 지문을 사용하고,
-  없으면 시스템 CA 저장소를 사용합니다.
+  없으면 시스템 CA 저장소를 사용하며 `[trust] allow_classical_key_exchange = true`가
+  아니면 TLS 1.3의 X25519MLKEM768만 제시합니다.
 - 이 검증을 비활성화하는 CLI 오버라이드는 없습니다. trust 자료가 없거나
   잘못된 실행은 검증 없이 진행되지 않고 핸드셰이크에서 실패합니다.
 - managed onboarding 흐름에서는 첫 `bootroot-agent` 실행 전에 trust를

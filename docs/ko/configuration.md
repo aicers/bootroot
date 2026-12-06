@@ -201,6 +201,7 @@ HTTP-01 리스폰더와 ACME 재시도 동작을 제어합니다.
 
 ```toml
 [trust]
+allow_classical_key_exchange = false
 ca_bundle_path = "/etc/bootroot/ca-bundle.pem"
 trusted_ca_sha256 = ["<sha256-hex>"]
 ```
@@ -222,8 +223,12 @@ mTLS 신뢰와 **ACME 서버 TLS 검증**을 함께 다루는 섹션입니다.
 - `trusted_ca_sha256`: 신뢰할 CA 인증서 지문 목록(SHA-256 hex)
 - trust 두 값이 모두 있으면 bootroot-agent가 해당 번들과 지문으로
   ACME 서버를 검증합니다
-- trust가 비어 있으면 시스템 CA 저장소로 일반 검증을 수행합니다. 검증
-  수준을 그 아래로 낮추는 플래그는 없습니다
+- `allow_classical_key_exchange`: 기본값 `false`. `ca_bundle_path`가 없으면
+  시스템 CA 저장소로 ACME 서버를 검증하고 TLS 1.3의 X25519MLKEM768만
+  제시합니다. `true`는 이 연결에 라이브러리 기본값인 고전 키 교환과
+  TLS 1.2도 허용합니다. `ca_bundle_path`가 있으면 효과가 없습니다.
+  이전 버전 bootroot-agent는 이 키가 있는 설정을 거부합니다.
+- trust가 비어 있으면 시스템 CA 저장소를 사용하며 인증서 검증은 항상 수행합니다
 
 `trusted_ca_sha256`는 임의 값이 아니라 실제 CA 인증서 지문이어야 합니다.
 
@@ -242,8 +247,8 @@ mTLS 신뢰와 **ACME 서버 TLS 검증**을 함께 다루는 섹션입니다.
 - ACME 서버 TLS 검증을 비활성화하거나 완화하는 실행 플래그는 없습니다.
   bootroot-agent는 `[trust]`가 설정돼 있으면 그 trust 자료로, 아니면
   시스템 CA 저장소로 항상 검증합니다
-- 핸드셰이크가 실패하면 trust 앵커, 인증서 SAN, 시계를 바로잡아
-  해결합니다. 인증서를 그대로 수용하는 우회 경로는 없습니다
+- `allow_classical_key_exchange`는 인증서 검증을 완화하지 않습니다.
+  인증서 검증 실패는 trust 앵커, 인증서 SAN, 시계를 바로잡아 해결합니다
 
 #### 5) 권장 운영 절차
 
@@ -268,8 +273,14 @@ mTLS 신뢰와 **ACME 서버 TLS 검증**을 함께 다루는 섹션입니다.
 
 #### 6) 실패/주의 사항
 
-- ACME 서버 TLS 실패는 trust 자료가 없거나 잘못됐다는 뜻입니다. 우회
-  수단을 찾는 대신 trust를 반영하고 다시 실행합니다
+- TLS 핸드셰이크 실패는 외부 서버나 중간 릴레이가 TLS 1.3과
+  X25519MLKEM768을 거부해서 발생할 수 있습니다. CA 번들이 없는 연결의
+  `[trust] allow_classical_key_exchange = true`는 이 원인에만 대응합니다
+- 인증서 검증 실패는 trust 자료, 인증서 SAN, 시계를 바로잡아 해결합니다.
+  이 설정으로 인증서 검증을 우회할 수 없습니다
+- TCP 연결 실패는 이름 해석, 네트워크 경로, 서버 리스너를 확인합니다
+- 원인이 확인된 핸드셰이크 실패는 재시도 없이 즉시 반환합니다.
+  [외부 TLS 실패](troubleshooting.md#외부-acme-또는-openbao의-tls-핸드셰이크-실패)를 참고하세요
 - 단일 step-ca 환경에서는 mTLS 번들과 ACME 검증에 같은 `ca_bundle_path` 재사용 가능
 
 #### 7) 점검 체크리스트
