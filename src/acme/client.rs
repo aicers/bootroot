@@ -1665,7 +1665,8 @@ mod external_retry_tests {
         assert_eq!(connections.load(Ordering::SeqCst), 1);
     }
 
-    // Paused time can advance the connect timeout before the OS reports refusal.
+    // Use real time: a paused Tokio clock can fire the connect timeout before
+    // the OS delivers ECONNREFUSED, changing the classified cause under test.
     #[tokio::test]
     async fn tcp_failure_keeps_directory_retries() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

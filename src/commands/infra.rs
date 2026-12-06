@@ -7950,7 +7950,8 @@ tls_key_path = \"/app/bootroot-http01/tls/server.key\"
 mod external_retry_tests {
     use super::*;
 
-    // Paused time can advance the connect timeout before the OS reports refusal.
+    // Use real time: a paused Tokio clock can fire the connect timeout before
+    // the OS delivers ECONNREFUSED, changing the classified cause under test.
     #[tokio::test]
     async fn tcp_failure_keeps_the_listener_wait_retry_budget() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -166,16 +166,19 @@ pub(crate) async fn run_service_remove(
     // resources this deletes. An identified external handshake failure
     // stops immediately; other failures retain the per-resource attempts.
     // This adapter renders their outcomes as the operator-facing lines.
-    let shared = teardown_service_material_checked(
+    let (shared, external_error) = teardown_service_material_checked(
         &client,
         &state.kv_mount,
         &entry.registration_id,
         &kv_suffixes,
     )
-    .await
-    .with_context(|| messages.service_remove_partial_failure(&args.registration_id))?;
+    .await;
     for attempt in shared.attempts() {
         report.record_resource(&attempt.resource, &attempt.outcome, messages);
+    }
+
+    if let Some(error) = external_error {
+        return Err(error).context(messages.service_remove_partial_failure(&args.registration_id));
     }
 
     // On-disk artifacts (opt-in). These are local, but a failure here

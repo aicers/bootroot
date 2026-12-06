@@ -467,6 +467,14 @@ next scheduled renewal check still runs. The agent logs the classified
 message on issuance failure; `--oneshot` also writes it to stderr and exits 1.
 CLI commands show it in their selected language and exit 1.
 
+`status` prints its combined summary before returning a classified OpenBao
+health-check failure. `service remove` prints the outcomes of attempted
+resources first; on a classified failure it keeps the state entry and skips
+local artifact deletion and profile stripping so the command can be rerun.
+Batch AppRole rotation prints the collected target outcomes before returning
+an identified handshake failure, including targets already rotated, and
+makes no requests for the remaining targets.
+
 A deployment bundle or pins always requires the default profile; the opt-in
 has no effect there, including when OpenBao trusts local and public roots
 together. HTTP remains plaintext.

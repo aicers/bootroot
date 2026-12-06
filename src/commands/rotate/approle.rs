@@ -337,12 +337,15 @@ enum TargetOutcome {
 }
 
 impl TargetOutcome {
-    fn from_result(result: Result<ServiceRotationReport>) -> Result<Self> {
+    fn from_result(result: Result<ServiceRotationReport>) -> Self {
         match result {
-            Ok(report) => Ok(Self::Rotated(report)),
-            Err(error) if is_identified_handshake_failure(&error) => Err(error),
-            Err(error) => Ok(Self::Failed(error)),
+            Ok(report) => Self::Rotated(report),
+            Err(error) => Self::Failed(error),
         }
+    }
+
+    fn stops_batch(&self) -> bool {
+        matches!(self, Self::Failed(error) if is_identified_handshake_failure(error))
     }
 }
 
@@ -426,7 +429,20 @@ async fn rotate_all_service_approle_secret_ids(
     messages: &Messages,
 ) -> Result<()> {
     let registration_ids: Vec<String> = ctx.state.services.keys().cloned().collect();
-    let registrar_targets = classify_registrar_targets(ctx, client, messages).await?;
+    let registrar_targets = classify_registrar_targets(ctx, client, messages).await;
+    if registrar_targets.iter().any(|(_, target)| {
+        matches!(target, RegistrarTarget::Fail(error) if is_identified_handshake_failure(error))
+    }) {
+        let outcomes = registrar_targets
+            .into_iter()
+            .filter_map(|(id, target)| match target {
+                RegistrarTarget::Rotate => None, // No credential was issued yet.
+                RegistrarTarget::Skip(reason) => Some((id, TargetOutcome::Skipped(reason))),
+                RegistrarTarget::Fail(error) => Some((id, TargetOutcome::Failed(error))),
+            })
+            .collect();
+        return report_service_rotation_outcomes(outcomes, messages);
+    }
     if registration_ids.is_empty() && registrar_targets.is_empty() {
         println!("{}", messages.rotate_all_no_services());
         return Ok(());
@@ -459,8 +475,12 @@ async fn rotate_all_service_approle_secret_ids(
     for registration_id in registration_ids {
         let outcome = TargetOutcome::from_result(
             rotate_service_secret_id_once(ctx, client, &registration_id, messages).await,
-        )?;
+        );
+        let stop = outcome.stops_batch();
         outcomes.push((registration_id, outcome));
+        if stop {
+            return report_service_rotation_outcomes(outcomes, messages);
+        }
     }
     for (registration_id, target) in registrar_targets {
         let outcome = match target {
@@ -477,12 +497,16 @@ async fn rotate_all_service_approle_secret_ids(
                         messages,
                     )
                     .await,
-                )?
+                )
             }
             RegistrarTarget::Skip(reason) => TargetOutcome::Skipped(reason),
             RegistrarTarget::Fail(error) => TargetOutcome::Failed(error),
         };
+        let stop = outcome.stops_batch();
         outcomes.push((registration_id, outcome));
+        if stop {
+            return report_service_rotation_outcomes(outcomes, messages);
+        }
     }
 
     report_service_rotation_outcomes(outcomes, messages)
@@ -536,10 +560,13 @@ fn report_service_rotation_outcomes(
     if !failed_ids.is_empty() {
         let summary =
             messages.error_rotate_all_partial_failure(failed, total, &failed_ids.join(", "));
-        if let Some(error) = outcomes.into_iter().find_map(|(_, outcome)| match outcome {
-            TargetOutcome::Failed(error) if external_tls_failure(&error).is_some() => Some(error),
-            _ => None,
-        }) {
+        let external = outcomes.iter().position(|(_, outcome)| outcome.stops_batch())
+            .or_else(|| outcomes.iter().position(|(_, outcome)| {
+                matches!(outcome, TargetOutcome::Failed(error) if external_tls_failure(error).is_some())
+            }));
+        if let Some((_, TargetOutcome::Failed(error))) =
+            external.and_then(|index| outcomes.into_iter().nth(index))
+        {
             return Err(error).context(summary);
         }
         anyhow::bail!(summary);
@@ -559,15 +586,14 @@ async fn classify_registrar_targets(
     ctx: &RotateContext,
     client: &OpenBaoClient,
     messages: &Messages,
-) -> Result<Vec<(String, RegistrarTarget)>> {
+) -> Vec<(String, RegistrarTarget)> {
     let registration_ids = match registrar_only_targets(ctx, client, messages).await {
         Ok(ids) => ids,
-        Err(error) if is_identified_handshake_failure(&error) => return Err(error),
         Err(error) => {
-            return Ok(vec![(
+            return vec![(
                 messages.rotate_registrar_listing_target().to_string(),
                 RegistrarTarget::Fail(error),
-            )]);
+            )];
         }
     };
     let mut targets = Vec::with_capacity(registration_ids.len());
@@ -579,12 +605,15 @@ async fn classify_registrar_targets(
                     RegistrarTarget::Skip(messages.rotate_skip_reason_binding_creating())
                 }
                 Ok(None) => RegistrarTarget::Skip(messages.rotate_skip_reason_binding_gone()),
-                Err(error) if is_identified_handshake_failure(&error) => return Err(error),
                 Err(error) => RegistrarTarget::Fail(error),
             };
+        let stop = matches!(&target, RegistrarTarget::Fail(error) if is_identified_handshake_failure(error));
         targets.push((registration_id, target));
+        if stop {
+            break;
+        }
     }
-    Ok(targets)
+    targets
 }
 
 /// Reads the `[registrar]` table of `--agent-config` and returns the
@@ -2141,6 +2170,36 @@ mod tests {
 
         use tokio::io::AsyncReadExt as _;
 
+        const CHILD: &str = "BOOTROOT_TEST_BATCH_HANDSHAKE_REPORT";
+        const TEST_NAME: &str =
+            "commands::rotate::approle::tests::all_services_stops_on_an_external_handshake_failure";
+        if std::env::var_os(CHILD).is_none() {
+            let transcript = tempfile::NamedTempFile::new().unwrap();
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args(["--exact", TEST_NAME, "--nocapture"])
+                .env(CHILD, "1")
+                .env("NO_PROXY", "*")
+                .stdout(transcript.as_file().try_clone().unwrap())
+                .stderr(transcript.as_file().try_clone().unwrap());
+            let output = tokio::task::spawn_blocking(move || command.output().unwrap())
+                .await
+                .unwrap();
+            let text = fs::read_to_string(transcript.path()).unwrap();
+            assert!(
+                output.status.success() && text.contains("1 passed"),
+                "{text}"
+            );
+            assert_eq!(text.matches("bootroot rotate: 요약").count(), 2, "{text}");
+            let mut remaining = text.as_str();
+            for _ in 0..2 {
+                let summary = remaining.find("bootroot rotate: 요약").unwrap();
+                let failure = remaining.find("stopped batch:").unwrap();
+                assert!(summary < failure, "{remaining}");
+                remaining = &remaining[failure + "stopped batch:".len()..];
+            }
+            return;
+        }
         for registrar in [false, true] {
             let dir = tempdir().unwrap();
             let mut ctx = make_ctx(dir.path(), Path::new(DOCKER_BIN));
@@ -2187,6 +2246,86 @@ mod tests {
             );
             assert!(!dir.path().join("alpha/secret_id").exists());
             assert!(!dir.path().join("beta/secret_id").exists());
+            eprintln!(
+                "stopped batch: {}",
+                external_tls_failure(&error)
+                    .unwrap()
+                    .render(bootroot::locale::Locale::Ko)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn batch_report_prints_completed_targets_before_the_classified_error() {
+        const CHILD_LOCALE: &str = "BOOTROOT_TEST_ROTATION_REPORT_LOCALE";
+        const TEST_NAME: &str = "commands::rotate::approle::tests::batch_report_prints_completed_targets_before_the_classified_error";
+        if let Ok(locale) = std::env::var(CHILD_LOCALE) {
+            use tokio::io::AsyncReadExt as _;
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let client =
+                OpenBaoClient::new(&format!("https://{}", listener.local_addr().unwrap())).unwrap();
+            let task = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                assert!(stream.read(&mut [0; 8192]).await.unwrap() > 0);
+            });
+            let failure = client.health_check().await.unwrap_err();
+            task.await.unwrap();
+            let outcome = TargetOutcome::from_result(Err(failure));
+            assert!(outcome.stops_batch());
+            let messages = Messages::new(&locale).unwrap();
+            let error = report_service_rotation_outcomes(
+                vec![
+                    (
+                        "alpha".to_owned(),
+                        TargetOutcome::Rotated(ServiceRotationReport {
+                            secret_id_path: "alpha-secret-id-path".to_owned(),
+                            login_verified: true,
+                        }),
+                    ),
+                    ("beta".to_owned(), outcome),
+                ],
+                &messages,
+            )
+            .unwrap_err();
+            assert!(is_identified_handshake_failure(&error));
+            // The same cause rendering main uses, after the collected summary.
+            for cause in error.chain() {
+                eprintln!("CLI error: {}", crate::render_cause(cause, &messages));
+            }
+            return;
+        }
+        for locale in ["en", "ko"] {
+            let transcript = tempfile::NamedTempFile::new().unwrap();
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args(["--exact", TEST_NAME, "--nocapture"])
+                .env(CHILD_LOCALE, locale)
+                .env("NO_PROXY", "*")
+                .stdout(transcript.as_file().try_clone().unwrap())
+                .stderr(transcript.as_file().try_clone().unwrap());
+            let output = tokio::task::spawn_blocking(move || command.output().unwrap())
+                .await
+                .unwrap();
+            let text = fs::read_to_string(transcript.path()).unwrap();
+            assert!(output.status.success(), "{text}");
+            assert!(text.contains("1 passed"), "{text}");
+            let summary = text.find("bootroot rotate:").unwrap();
+            let completed = text.find("alpha-secret-id-path").unwrap();
+            let failed = text.find("beta").unwrap();
+            let error = text.find("CLI error:").unwrap();
+            assert!(
+                summary < completed && completed < failed && failed < error,
+                "{text}"
+            );
+            assert!(
+                text.contains(if locale == "en" {
+                    "TLS handshake with 127.0.0.1 failed"
+                } else {
+                    "127.0.0.1와(과)의 TLS 핸드셰이크 실패"
+                }),
+                "{text}"
+            );
         }
     }
 

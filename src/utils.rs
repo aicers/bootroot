@@ -44,9 +44,7 @@ where
         match operation(attempt, remaining).await {
             Ok(()) => return Ok(()),
             Err(err) => {
-                if crate::tls::external::is_identified_handshake_failure(&err)
-                    || attempt > delays.len()
-                {
+                if attempt > delays.len() {
                     return Err(err);
                 }
                 let delay = delays

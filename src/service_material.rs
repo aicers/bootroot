@@ -572,7 +572,7 @@ pub struct ResourceTeardown {
 
 /// Every resource a teardown attempted, in attempt order.
 ///
-/// A teardown never short-circuits: one failed deletion must not leave
+/// The unchecked teardown never short-circuits: one failed deletion must not leave
 /// the rest of a registration's material behind, because the caller's
 /// durable record of the registration is retained on any failure and the
 /// re-run has to make progress.
@@ -625,10 +625,6 @@ impl TeardownReport {
 /// service-material set. Neither includes a registrar binding — a
 /// binding outlives the material it covers and is deleted separately,
 /// only after this report reports aggregate success.
-///
-/// # Panics
-/// Panics if the unchecked path propagates an error, which its reporting
-/// policy prevents: every failure is recorded in the returned report.
 pub async fn teardown_service_material(
     client: &OpenBaoClient,
     kv_mount: &str,
@@ -637,23 +633,23 @@ pub async fn teardown_service_material(
 ) -> TeardownReport {
     teardown_service_material_inner(client, kv_mount, registration_id, kv_suffixes, false)
         .await
-        .expect("the unchecked teardown always returns its per-resource report")
+        .0
 }
 
 /// Tears down service material while preserving external transport errors for the CLI.
 ///
 /// Internal failures retain the per-resource reporting of [`teardown_service_material`].
 /// An identified external handshake failure ends immediately; other external
-/// failures are raised after all resources have been attempted.
-///
-/// # Errors
-/// Returns a classified external transport failure if any resource request failed with one.
+/// failures allow all resources to be attempted. Returns the collected report
+/// together with the classified failure that stopped the teardown, or the first
+/// classified failure if all resources were attempted. The report includes the
+/// failed resource's outcome so the caller can print it before propagating the error.
 pub async fn teardown_service_material_checked(
     client: &OpenBaoClient,
     kv_mount: &str,
     registration_id: &str,
     kv_suffixes: &[&str],
-) -> Result<TeardownReport> {
+) -> (TeardownReport, Option<anyhow::Error>) {
     teardown_service_material_inner(client, kv_mount, registration_id, kv_suffixes, true).await
 }
 
@@ -663,40 +659,44 @@ async fn teardown_service_material_inner(
     registration_id: &str,
     kv_suffixes: &[&str],
     classify_external: bool,
-) -> Result<TeardownReport> {
+) -> (TeardownReport, Option<anyhow::Error>) {
     let mut report = TeardownReport::default();
     let mut external_error = None;
-    let mut record = |resource, result: Result<bool>| -> Result<()> {
+    let mut record = |resource, result: Result<bool>| {
+        let mut stop = false;
         if let Err(error) = result {
             if classify_external && crate::tls::external::external_tls_failure(&error).is_some() {
-                if crate::tls::external::is_identified_handshake_failure(&error) {
-                    return Err(error);
-                }
+                stop = crate::tls::external::is_identified_handshake_failure(&error);
                 report.record(resource, Err(anyhow::anyhow!(format!("{error:#}"))));
-                external_error.get_or_insert(error);
+                // Prefer the failure that stopped the teardown so the caller
+                // retains its retry classification as well as its diagnostic.
+                if stop || external_error.is_none() {
+                    external_error = Some(error);
+                }
             } else {
                 report.record(resource, Err(error));
             }
         } else {
             report.record(resource, result);
         }
-        Ok(())
+        stop
     };
     for suffix in kv_suffixes {
         let path = service_kv_path(registration_id, suffix);
         let result = delete_kv_if_present(client, kv_mount, &path).await;
-        record(ServiceResource::Kv(path), result)?;
+        if record(ServiceResource::Kv(path), result) {
+            return (report, external_error);
+        }
     }
     let role_name = service_role_name(registration_id);
     let result = delete_approle_if_present(client, &role_name).await;
-    record(ServiceResource::AppRole(role_name), result)?;
+    if record(ServiceResource::AppRole(role_name), result) {
+        return (report, external_error);
+    }
     let policy_name = service_policy_name(registration_id);
     let result = delete_policy_if_present(client, &policy_name).await;
-    record(ServiceResource::Policy(policy_name), result)?;
-    match external_error {
-        Some(error) => Err(error),
-        None => Ok(report),
-    }
+    record(ServiceResource::Policy(policy_name), result);
+    (report, external_error)
 }
 
 /// Returns the registration ids whose KV subtree carries a registrar
@@ -1281,14 +1281,19 @@ mod external_transport_tests {
         });
         let mut client = OpenBaoClient::new(&url).unwrap();
         client.set_token("fixture-token");
-        let error = teardown_service_material_checked(
+        let (report, error) = teardown_service_material_checked(
             &client,
             "secret",
             "fixture",
             &["trust", "secret_id"],
         )
-        .await
-        .unwrap_err();
+        .await;
+        let error = error.expect("the checked teardown retains the classified error");
+        assert_eq!(report.attempts().len(), 1);
+        assert!(matches!(
+            report.attempts()[0].outcome,
+            ResourceOutcome::Failed(_)
+        ));
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
         assert_eq!(connections.load(std::sync::atomic::Ordering::SeqCst), 1);

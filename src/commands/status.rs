@@ -59,11 +59,6 @@ pub(crate) async fn run_status(args: &StatusArgs, messages: &Messages) -> Result
         .health_check()
         .await
         .with_context(|| messages.error_openbao_health_check_failed());
-    if let Err(error) = &openbao_health
-        && bootroot::tls::external::external_tls_failure(error).is_some()
-    {
-        return openbao_health;
-    }
     let openbao_ok = openbao_health.is_ok();
     let seal_status = if openbao_ok {
         Some(
@@ -139,6 +134,11 @@ pub(crate) async fn run_status(args: &StatusArgs, messages: &Messages) -> Result
     };
     print_status_summary(messages, &summary);
 
+    if let Err(error) = openbao_health
+        && bootroot::tls::external::external_tls_failure(&error).is_some()
+    {
+        return Err(error).context(messages.status_error_openbao_unreachable());
+    }
     if !infra_failures.is_empty() {
         anyhow::bail!(messages.status_error_infra_unhealthy(&infra_failures.join(", ")));
     }

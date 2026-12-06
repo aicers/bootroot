@@ -446,12 +446,10 @@ and `--no-build` uses them as-is instead of rebuilding from source. See
   `--image-archive-dir` for an air-gapped install.
 - `--restart-policy`: container restart policy (default `always`)
 - `--openbao-url`: OpenBao API URL (default `http://localhost:8200`)
-- `--openbao-allow-classical-key-exchange`: allow library-default key exchange
-  (X25519MLKEM768 first, then classical groups) and TLS 1.2 or later for HTTPS
-  OpenBao verified against the OS trust store, only while no local CA bundle
-  exists under `<secrets_dir>/certs/`. No effect with a local bundle (always
-  X25519MLKEM768 over TLS 1.3) or on HTTP. Default `false`; otherwise follows
-  `state.json`. `bootroot init` records the flag for later commands.
+- `--openbao-allow-classical-key-exchange`: accepted for CLI symmetry only.
+  `infra install` makes no OpenBao API connection and does not read or apply
+  this flag or the recorded setting. It preserves the recorded value when
+  rewriting `state.json`; use `bootroot init` to change it.
 - `--openbao-bind <IP>:<port>`: bind OpenBao to a
   non-loopback address for multi-host deployments (optional).
   Records the bind intent in state and generates a compose

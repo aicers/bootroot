@@ -178,15 +178,16 @@ pub(crate) async fn run_reinit(args: &ReinitArgs, messages: &Messages) -> Result
     let compose_dir = compose_file_dir(compose_file);
     let state_path = StateFile::default_path();
 
+    if args.openbao.openbao_allow_classical_key_exchange {
+        anyhow::bail!(messages.error_reinit_classical_key_exchange());
+    }
+
     // Taken once for the whole recovery — the snapshot of the old
     // state, the two intermediate rewrites and the init pass that
     // follows — and handed to that pass rather than taken again there:
     // a second acquisition in this process would wait forever on the
     // first. `infra up` in between only reads the state and takes
     // nothing.
-    if args.openbao.openbao_allow_classical_key_exchange {
-        anyhow::bail!(messages.error_reinit_classical_key_exchange());
-    }
     let state_lock = StateLock::acquire(&state_path, messages).await?;
 
     // 1. Refuse any operator-supplied `--openbao-url` that differs from
@@ -3561,7 +3562,10 @@ mod tests {
     #[tokio::test]
     async fn reinit_refuses_classical_opt_in_before_touching_state_in_both_locales() {
         use clap::Parser;
-        for (locale, expected) in [("en", "Refusing reinit"), ("ko", "reinit 시작 거부")] {
+        for (locale, expected) in [
+            ("en", "Refusing to start reinit"),
+            ("ko", "reinit 시작 거부"),
+        ] {
             let cli = crate::cli::args::Cli::parse_from([
                 "bootroot",
                 "reinit",

@@ -427,12 +427,10 @@ bootroot infra up
   사용하세요.
 - `--restart-policy`: 컨테이너 재시작 정책 (기본값 `always`)
 - `--openbao-url`: OpenBao API URL (기본값 `http://localhost:8200`)
-- `--openbao-allow-classical-key-exchange`: `<secrets_dir>/certs/`에 로컬
-  CA 번들이 없고 OS 신뢰 저장소로 검증하는 HTTPS OpenBao 연결에 라이브러리
-  기본값(X25519MLKEM768 우선, 이후 고전 그룹)과 TLS 1.2 이상을 허용합니다.
-  번들이 있으면 항상 TLS 1.3과 X25519MLKEM768을 사용하며, HTTP에도 효과가
-  없습니다. 기본값은 `false`이며 이후 명령은 `state.json`의 값을 따릅니다.
-  `bootroot init`은 이 플래그 값을 이후 명령에서 사용하도록 기록합니다.
+- `--openbao-allow-classical-key-exchange`: CLI 일관성을 위해 허용합니다.
+  `infra install`은 OpenBao API에 연결하지 않으므로 이 플래그나 기록된
+  설정을 읽거나 적용하지 않습니다. `state.json`을 다시 쓸 때 기록된 값을
+  유지하며, 값을 변경하려면 `bootroot init`을 사용하세요.
 - `--openbao-bind <IP>:<port>`: 멀티호스트 배포를 위해
   OpenBao를 비루프백 주소에 바인딩합니다(선택).
   바인딩 의도를 state에 기록하고 compose 오버라이드
