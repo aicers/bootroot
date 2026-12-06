@@ -1805,26 +1805,57 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn external_profiles_preserve_certificate_verification_and_retries() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::tls::external::{
+            ExternalPeer, ExternalTlsCause, classify_external_error, external_tls_failure,
+        };
+
         let (_, mut server) = server_config_speaking(&[&rustls::version::TLS13]);
         restrict_server(
             &mut server,
             rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
             &[&rustls::version::TLS13],
         );
-        let (port, task) = serve_once(server).await;
-        let error = build_http_client(&TrustSettings::default())
-            .unwrap()
-            .get(format!("https://localhost:{port}"))
-            .send()
+        for allowed in [false, true] {
+            let client = build_http_client(&TrustSettings {
+                allow_classical_key_exchange: allowed,
+                ..Default::default()
+            })
+            .unwrap();
+            let attempts = AtomicUsize::new(0);
+            let sleeps = AtomicUsize::new(0);
+            let error = crate::utils::retry_with_backoff_and_sleep(
+                || async {
+                    attempts.fetch_add(1, Ordering::SeqCst);
+                    let (port, task) = serve_once(server.clone()).await;
+                    let result = client.get(format!("https://localhost:{port}")).send().await;
+                    assert_eq!(task.await.unwrap(), None);
+                    result.map(|_| ()).map_err(|error| {
+                        classify_external_error(error, ExternalPeer::Acme, allowed)
+                    })
+                },
+                |_| {
+                    sleeps.fetch_add(1, Ordering::SeqCst);
+                    std::future::ready(())
+                },
+                |_, _| {},
+                &[1, 2],
+            )
             .await
             .unwrap_err();
-        let error = classify_external_error(error, ExternalPeer::Acme, false);
-        assert_eq!(
-            external_tls_failure(&error).unwrap().cause(),
-            ExternalTlsCause::Certificate,
-            "{error:?}"
-        );
-        assert_eq!(task.await.unwrap(), None);
+            assert_eq!(
+                external_tls_failure(&error).unwrap().cause(),
+                ExternalTlsCause::Certificate,
+                "{error:?}"
+            );
+            assert_eq!(attempts.load(Ordering::SeqCst), 3);
+            assert_eq!(sleeps.load(Ordering::SeqCst), 2);
+        }
     }
 }
 

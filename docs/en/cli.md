@@ -959,8 +959,8 @@ Input priority is **CLI flags > environment variables > prompts/defaults**.
   (X25519MLKEM768 first, then classical groups) and TLS 1.2 or later for HTTPS
   OpenBao verified against the OS trust store, only while no local CA bundle
   exists under `<secrets_dir>/certs/`. No effect with a local bundle (always
-  X25519MLKEM768 over TLS 1.3) or on HTTP. Default `false`; otherwise follows
-  `state.json`. `bootroot init` records the flag for later commands.
+  X25519MLKEM768 over TLS 1.3) or on HTTP. Default `false`, including when
+  re-running `init`; records the flag value in `state.json` for later commands.
 - `--kv-mount`: OpenBao KV v2 mount path (default `secret`)
 - `--secrets-dir`: secrets directory (default `secrets`)
 - `--compose-file`: compose file used for infra checks (default `docker-compose.yml`)

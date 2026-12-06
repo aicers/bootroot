@@ -7950,6 +7950,31 @@ tls_key_path = \"/app/bootroot-http01/tls/server.key\"
 mod external_retry_tests {
     use super::*;
 
+    // Paused time can advance the connect timeout before the OS reports refusal.
+    #[tokio::test]
+    async fn tcp_failure_keeps_the_listener_wait_retry_budget() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("https://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let client = OpenBaoClient::new(&url).unwrap();
+        let start = tokio::time::Instant::now();
+        let error = wait_for_openbao_api_reachable_within(
+            &client,
+            4,
+            Duration::from_secs(1),
+            &crate::i18n::test_messages(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            bootroot::tls::external::external_tls_failure(&error)
+                .unwrap()
+                .cause(),
+            bootroot::tls::external::ExternalTlsCause::Connect
+        );
+        assert!(start.elapsed() >= Duration::from_secs(3));
+    }
+
     #[tokio::test]
     async fn identified_handshake_failure_ends_listener_and_active_waits() {
         use std::sync::Arc;

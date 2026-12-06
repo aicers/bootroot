@@ -163,9 +163,9 @@ pub(crate) async fn run_service_remove(
     // The shared teardown derives the role and policy names from the
     // registration id, which is exactly what `service add` persisted into
     // `entry.approle`, so the plan printed above names the same two
-    // resources this deletes. It attempts every resource and never
-    // short-circuits; this adapter turns the per-resource outcomes back
-    // into the operator-facing lines this command has always printed.
+    // resources this deletes. An identified external handshake failure
+    // stops immediately; other failures retain the per-resource attempts.
+    // This adapter renders their outcomes as the operator-facing lines.
     let shared = teardown_service_material_checked(
         &client,
         &state.kv_mount,

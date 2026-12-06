@@ -926,8 +926,8 @@ OpenBao 초기화/언실/정책/AppRole 구성, step-ca 초기화, 시크릿 등
   CA 번들이 없고 OS 신뢰 저장소로 검증하는 HTTPS OpenBao 연결에 라이브러리
   기본값(X25519MLKEM768 우선, 이후 고전 그룹)과 TLS 1.2 이상을 허용합니다.
   번들이 있으면 항상 TLS 1.3과 X25519MLKEM768을 사용하며, HTTP에도 효과가
-  없습니다. 기본값은 `false`이며 이후 명령은 `state.json`의 값을 따릅니다.
-  `bootroot init`은 이 플래그 값을 이후 명령에서 사용하도록 기록합니다.
+  없습니다. `init`을 다시 실행할 때도 기본값은 `false`이며, 이후 명령에서
+  사용하도록 이 플래그 값을 `state.json`에 기록합니다.
 - `--kv-mount`: OpenBao KV v2 마운트 경로 (기본값 `secret`)
 - `--secrets-dir`: 시크릿 디렉터리 (기본값 `secrets`)
 - `--compose-file`: infra 상태 점검용 compose 파일 (기본값 `docker-compose.yml`)

@@ -493,4 +493,117 @@ mod tests {
             .is_none()
         );
     }
+
+    #[tokio::test]
+    async fn response_errors_and_established_timeouts_remain_unclassified() {
+        use std::time::Duration;
+
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/status"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/body"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("invalid JSON"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/timeout"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(60)))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = reqwest::Client::new();
+        let status = client
+            .get(format!("{}/status", server.uri()))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap_err();
+        let body = client
+            .get(format!("{}/body", server.uri()))
+            .send()
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap_err();
+        let timeout = client
+            .get(format!("{}/timeout", server.uri()))
+            .timeout(Duration::from_secs(1))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(timeout.is_timeout());
+        for error in [status, body, timeout] {
+            assert!(!error.is_connect());
+            // HTTPS must reach the is_connect guard as well as HTTP.
+            let error = error.with_url(reqwest::Url::parse("https://localhost/fixture").unwrap());
+            let classified = classify_external_error(error, ExternalPeer::Acme, false);
+            assert!(external_tls_failure(&classified).is_none());
+            assert!(classified.downcast_ref::<reqwest::Error>().is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn ambiguous_connect_timeout_keeps_the_retry_budget() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        use tokio::io::AsyncReadExt as _;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("https://{}", listener.local_addr().unwrap());
+        let attempts = AtomicUsize::new(0);
+        let sleeps = AtomicUsize::new(0);
+        let mut tasks = tokio::task::JoinSet::new();
+        tasks.spawn(async move {
+            let mut streams = Vec::new();
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                assert!(stream.read(&mut [0; 8192]).await.unwrap() > 0);
+                // Keep TCP open without answering the ClientHello so reqwest's
+                // connect timeout does not reveal which stage timed out.
+                streams.push(stream);
+            }
+        });
+        let client = crate::tls::external_http_client_builder(false)
+            .unwrap()
+            .connect_timeout(Duration::from_millis(100))
+            .build()
+            .unwrap();
+        let error = crate::utils::retry_with_backoff_and_sleep(
+            || {
+                attempts.fetch_add(1, Ordering::SeqCst);
+                let client = &client;
+                let url = &url;
+                async move {
+                    client.get(url).send().await.map(|_| ()).map_err(|error| {
+                        assert!(error.is_connect(), "{error:?}");
+                        classify_external_error(error, ExternalPeer::Acme, false)
+                    })
+                }
+            },
+            |_| {
+                sleeps.fetch_add(1, Ordering::SeqCst);
+                std::future::ready(())
+            },
+            |_, _| {},
+            &[1, 2],
+        )
+        .await
+        .unwrap_err();
+        tasks.shutdown().await;
+        let failure = external_tls_failure(&error).unwrap();
+        assert_eq!(failure.cause(), ExternalTlsCause::Handshake);
+        assert!(!failure.identified(), "{error:?}");
+        assert_eq!(attempts.load(Ordering::SeqCst), 3);
+        assert_eq!(sleeps.load(Ordering::SeqCst), 2);
+    }
 }

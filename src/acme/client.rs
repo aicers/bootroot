@@ -1665,7 +1665,8 @@ mod external_retry_tests {
         assert_eq!(connections.load(Ordering::SeqCst), 1);
     }
 
-    #[tokio::test(start_paused = true)]
+    // Paused time can advance the connect timeout before the OS reports refusal.
+    #[tokio::test]
     async fn tcp_failure_keeps_directory_retries() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("https://{}", listener.local_addr().unwrap());
@@ -1679,6 +1680,6 @@ mod external_retry_tests {
                 .cause(),
             crate::tls::external::ExternalTlsCause::Connect
         );
-        assert_eq!(start.elapsed(), std::time::Duration::from_secs(3));
+        assert!(start.elapsed() >= std::time::Duration::from_secs(3));
     }
 }
