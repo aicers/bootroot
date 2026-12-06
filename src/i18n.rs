@@ -721,6 +721,7 @@ pub(crate) struct Strings {
     pub(crate) error_reinit_summary_json_not_file: &'static str,
     pub(crate) error_reinit_summary_json_unwritable: &'static str,
     pub(crate) error_reinit_summary_json_unsafe: &'static str,
+    pub(crate) error_reinit_classical_key_exchange: &'static str,
     pub(crate) error_reinit_explicit_openbao_url: &'static str,
     pub(crate) error_reinit_stepca_password_missing_with_ca_material: &'static str,
     pub(crate) error_audit_store_agent_config_required: &'static str,
@@ -844,6 +845,9 @@ pub(crate) struct Messages {
 }
 
 impl Messages {
+    pub(crate) fn locale(&self) -> Locale {
+        self.locale
+    }
     pub(crate) fn new(lang: &str) -> Result<Self> {
         let locale = Locale::parse(lang)?;
         Ok(Self { locale })

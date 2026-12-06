@@ -158,6 +158,8 @@ secret_id_num_uses = 0
 
 # Trust settings for CA bundle verification/storage
 [trust]
+# Allow classical key exchange for public-root ACME only (no effect with a CA bundle).
+# allow_classical_key_exchange = false
 # Path to save the CA bundle (intermediate/root)
 ca_bundle_path = "certs/ca-bundle.pem"
 # SHA-256 fingerprints of trusted CA certs (hex)

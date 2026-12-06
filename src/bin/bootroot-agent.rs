@@ -77,6 +77,9 @@ async fn run(args: Args) -> anyhow::Result<()> {
             Ok(()) => info!("Successfully issued certificate!"),
             Err(err) => {
                 error!("Failed to issue certificate: {err:?}");
+                if let Some(message) = bootroot::external_tls_failure_message(&err) {
+                    eprintln!("{message}");
+                }
                 std::process::exit(1);
             }
         }

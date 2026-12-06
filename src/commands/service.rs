@@ -458,18 +458,19 @@ pub(crate) async fn run_service_add(args: &ServiceAddArgs, messages: &Messages) 
     }
 
     let Some(state_lock) = state_lock.as_ref() else {
-        run_service_add_preview(&state, &resolved, messages).await;
+        run_service_add_preview(&state, &resolved, messages).await?;
         return Ok(());
     };
 
     run_service_add_apply(&mut state, &state_path, state_lock, &resolved, messages).await
 }
 
+#[allow(clippy::too_many_lines)] // Keeps preview output and optional trust lookup together.
 async fn run_service_add_preview(
     state: &StateFile,
     resolved: &ResolvedServiceAdd,
     messages: &Messages,
-) {
+) -> Result<()> {
     let preview_entry = build_preview_service_entry(resolved, state);
     let preview_secret_id_path = resolved_secret_id_path(resolved, state.secrets_dir());
     let mut note = messages.service_summary_preview_mode().to_string();
@@ -490,36 +491,41 @@ async fn run_service_add_preview(
             },
             messages,
         );
-        return;
+        return Ok(());
     };
     {
-        let mut client =
-            match OpenBaoClient::with_local_trust(&state.openbao_url, state.secrets_dir())
-                .with_context(|| messages.error_openbao_client_create_failed())
-            {
-                Ok(client) => client,
-                Err(err) => {
-                    note.push('\n');
-                    note.push_str(
-                        &messages
-                            .service_summary_preview_trust_lookup_failed(err.to_string().as_str()),
-                    );
-                    print_service_add_summary(
-                        &preview_entry,
-                        &preview_secret_id_path,
-                        ServiceAddSummaryOptions {
-                            applied: None,
-                            remote: None,
-                            trusted_ca_sha256: None,
-                            show_snippets: true,
-                            note: Some(note),
-                            dns_alias: None,
-                        },
-                        messages,
-                    );
-                    return;
+        let mut client = match OpenBaoClient::with_local_trust(
+            &state.openbao_url,
+            state.secrets_dir(),
+            state.openbao_allow_classical_key_exchange,
+        )
+        .with_context(|| messages.error_openbao_client_create_failed())
+        {
+            Ok(client) => client,
+            Err(err) => {
+                if bootroot::tls::external::external_tls_failure(&err).is_some() {
+                    return Err(err);
                 }
-            };
+                note.push('\n');
+                note.push_str(
+                    &messages.service_summary_preview_trust_lookup_failed(err.to_string().as_str()),
+                );
+                print_service_add_summary(
+                    &preview_entry,
+                    &preview_secret_id_path,
+                    ServiceAddSummaryOptions {
+                        applied: None,
+                        remote: None,
+                        trusted_ca_sha256: None,
+                        show_snippets: true,
+                        note: Some(note),
+                        dns_alias: None,
+                    },
+                    messages,
+                );
+                return Ok(());
+            }
+        };
         match authenticate_openbao_client(&mut client, auth, messages).await {
             Ok(()) => {
                 match secrets::read_ca_trust_material(&client, &state.kv_mount, messages).await {
@@ -529,6 +535,9 @@ async fn run_service_add_preview(
                         note.push_str(messages.service_summary_preview_trust_not_found());
                     }
                     Err(err) => {
+                        if bootroot::tls::external::external_tls_failure(&err).is_some() {
+                            return Err(err);
+                        }
                         note.push('\n');
                         note.push_str(
                             &messages.service_summary_preview_trust_lookup_failed(
@@ -539,6 +548,9 @@ async fn run_service_add_preview(
                 }
             }
             Err(err) => {
+                if bootroot::tls::external::external_tls_failure(&err).is_some() {
+                    return Err(err);
+                }
                 note.push('\n');
                 note.push_str(
                     &messages.service_summary_preview_trust_lookup_failed(err.to_string().as_str()),
@@ -559,6 +571,7 @@ async fn run_service_add_preview(
         },
         messages,
     );
+    Ok(())
 }
 
 // Over the limit since the pending record and the state persist joined
@@ -579,8 +592,12 @@ async fn run_service_add_apply(
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("OpenBao auth is required"))?;
 
-    let mut client = OpenBaoClient::with_local_trust(&state.openbao_url, state.secrets_dir())
-        .with_context(|| messages.error_openbao_client_create_failed())?;
+    let mut client = OpenBaoClient::with_local_trust(
+        &state.openbao_url,
+        state.secrets_dir(),
+        state.openbao_allow_classical_key_exchange,
+    )
+    .with_context(|| messages.error_openbao_client_create_failed())?;
     authenticate_openbao_client(&mut client, auth, messages).await?;
 
     // Record the add before anything is provisioned, minted or written,
@@ -837,8 +854,12 @@ async fn run_service_add_remote_idempotent(
     messages: &Messages,
 ) -> Result<()> {
     let secrets_dir = state.secrets_dir();
-    let mut client = OpenBaoClient::with_local_trust(&state.openbao_url, secrets_dir)
-        .with_context(|| messages.error_openbao_client_create_failed())?;
+    let mut client = OpenBaoClient::with_local_trust(
+        &state.openbao_url,
+        secrets_dir,
+        state.openbao_allow_classical_key_exchange,
+    )
+    .with_context(|| messages.error_openbao_client_create_failed())?;
     let auth = resolved
         .runtime_auth
         .as_ref()

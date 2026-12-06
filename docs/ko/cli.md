@@ -308,6 +308,12 @@ HTTP-01 리스폰더가 함께 구동된다는 전제를 둡니다. 서로 다�
 - `--image-archive-dir`: 로컬 이미지 아카이브 디렉터리(선택)
 - `--restart-policy`: 컨테이너 재시작 정책 (기본값 `always`)
 - `--openbao-url`: OpenBao API URL (기본값 `http://localhost:8200`)
+- `--openbao-allow-classical-key-exchange`: `<secrets_dir>/certs/`에 로컬
+  CA 번들이 없고 OS 신뢰 저장소로 검증하는 HTTPS OpenBao 연결에 라이브러리
+  기본값(X25519MLKEM768 우선, 이후 고전 그룹)과 TLS 1.2 이상을 허용합니다.
+  번들이 있으면 항상 TLS 1.3과 X25519MLKEM768을 사용하며, HTTP에도 효과가
+  없습니다. 기본값은 `false`이며 이후 명령은 `state.json`의 값을 따릅니다.
+  `bootroot init`은 이 플래그 값을 이후 명령에서 사용하도록 기록합니다.
 - `--openbao-unseal-from-file`: 파일에서 OpenBao 언실 키 읽기
   (dev/test 전용, 환경 변수: `OPENBAO_UNSEAL_FILE`)
 
@@ -421,6 +427,10 @@ bootroot infra up
   사용하세요.
 - `--restart-policy`: 컨테이너 재시작 정책 (기본값 `always`)
 - `--openbao-url`: OpenBao API URL (기본값 `http://localhost:8200`)
+- `--openbao-allow-classical-key-exchange`: CLI 일관성을 위해 허용합니다.
+  `infra install`은 OpenBao API에 연결하지 않으므로 이 플래그나 기록된
+  설정을 읽거나 적용하지 않습니다. `state.json`을 다시 쓸 때 기록된 값을
+  유지하며, 값을 변경하려면 `bootroot init`을 사용하세요.
 - `--openbao-bind <IP>:<port>`: 멀티호스트 배포를 위해
   OpenBao를 비루프백 주소에 바인딩합니다(선택).
   바인딩 의도를 state에 기록하고 compose 오버라이드
@@ -657,7 +667,8 @@ OpenBao Agent는 `https://insight-openbao:8200`을 바라보고, 응답기
 `infra install`이 기록하는 `state.json`이 모두 그 포트로 OpenBao URL을
 유도합니다. 명시적으로 지정한 `--openbao-url`은 항상 그대로 사용되며,
 `reinit`에서는 기록된 비루프백 OpenBao 바인드 의도가 호스트 포트보다
-우선합니다. `rotate`와 `service`는 `state.openbao_url`을 읽으므로
+우선합니다. `rotate`와 `service`는 `state.openbao_url`과 기록된
+`state.openbao_allow_classical_key_exchange` 설정을 따르므로
 `init`이 값을 기록하면 자동으로 따라갑니다.
 
 step-ca와 HTTP-01 클라이언트 URL은 호스트 포트에서 유도되지
@@ -909,6 +920,12 @@ OpenBao 초기화/언실/정책/AppRole 구성, step-ca 초기화, 시크릿 등
 입력 우선순위는 **CLI 옵션 > 환경 변수 > 프롬프트/기본값**입니다.
 
 - `--openbao-url`: OpenBao API URL (기본값 `http://localhost:8200`)
+- `--openbao-allow-classical-key-exchange`: `<secrets_dir>/certs/`에 로컬
+  CA 번들이 없고 OS 신뢰 저장소로 검증하는 HTTPS OpenBao 연결에 라이브러리
+  기본값(X25519MLKEM768 우선, 이후 고전 그룹)과 TLS 1.2 이상을 허용합니다.
+  번들이 있으면 항상 TLS 1.3과 X25519MLKEM768을 사용하며, HTTP에도 효과가
+  없습니다. `init`을 다시 실행할 때도 기본값은 `false`이며, 이후 명령에서
+  사용하도록 이 플래그 값을 `state.json`에 기록합니다.
 - `--kv-mount`: OpenBao KV v2 마운트 경로 (기본값 `secret`)
 - `--secrets-dir`: 시크릿 디렉터리 (기본값 `secrets`)
 - `--compose-file`: infra 상태 점검용 compose 파일 (기본값 `docker-compose.yml`)
@@ -1155,6 +1172,10 @@ DB DSN host 처리 규칙:
 
 ### 출력
 
+- `openbao_allow_classical_key_exchange`를 `state.json`에 기록합니다. 플래그가
+  있으면 `true`, 없으면 `false`(JSON에서 생략)이며 `init`을 다시 실행해
+  기록된 값을 바꿉니다.
+
 - OpenBao 초기화/언실 결과, AppRole 생성 결과 요약
 - `password.txt`, `secrets/config/ca.json` 갱신 결과
 - step-ca 초기화 여부, responder 체크 결과
@@ -1297,6 +1318,12 @@ infra 상태(컨테이너 포함)와 OpenBao KV/AppRole 상태를 점검합니�
 
 - `--compose-file`: compose 파일 경로 (기본값 `docker-compose.yml`)
 - `--openbao-url`: OpenBao URL (기본값 `http://localhost:8200`)
+- `--openbao-allow-classical-key-exchange`: `<secrets_dir>/certs/`에 로컬
+  CA 번들이 없고 OS 신뢰 저장소로 검증하는 HTTPS OpenBao 연결에 라이브러리
+  기본값(X25519MLKEM768 우선, 이후 고전 그룹)과 TLS 1.2 이상을 허용합니다.
+  번들이 있으면 항상 TLS 1.3과 X25519MLKEM768을 사용하며, HTTP에도 효과가
+  없습니다. 기본값은 `false`이며 이후 명령은 `state.json`의 값을 따릅니다.
+  `bootroot init`은 이 플래그 값을 이후 명령에서 사용하도록 기록합니다.
 - `--kv-mount`: OpenBao KV v2 마운트 경로 (기본값 `secret`)
 - `--root-token`: KV/AppRole 체크용 토큰
   (선택, 환경 변수: `OPENBAO_ROOT_TOKEN`)
@@ -2161,6 +2188,12 @@ OpenBao와 통신해 값을 갱신합니다.
 - `--state-file`: `state.json` 경로 (선택)
 - `--compose-file`: compose 파일 경로 (기본값 `docker-compose.yml`)
 - `--openbao-url`: OpenBao API URL (선택)
+- `--openbao-allow-classical-key-exchange`: `<secrets_dir>/certs/`에 로컬
+  CA 번들이 없고 OS 신뢰 저장소로 검증하는 HTTPS OpenBao 연결에 라이브러리
+  기본값(X25519MLKEM768 우선, 이후 고전 그룹)과 TLS 1.2 이상을 허용합니다.
+  번들이 있으면 항상 TLS 1.3과 X25519MLKEM768을 사용하며, HTTP에도 효과가
+  없습니다. 기본값은 `false`이며 이후 명령은 `state.json`의 값을 따릅니다.
+  `bootroot init`은 이 플래그 값을 이후 명령에서 사용하도록 기록합니다.
 - `--kv-mount`: OpenBao KV 마운트 경로 (선택)
 - `--secrets-dir`: 시크릿 디렉터리 (선택)
 - `--auth-mode`: 런타임 인증 모드 (`auto`, `root`, `approle`, 기본값 `auto`)
@@ -3190,6 +3223,8 @@ bootroot clean --openbao-only --yes
 
 ### 입력
 
+- `--openbao-allow-classical-key-exchange`: 명시적인 `--openbao-url`처럼
+  거부됩니다. reinit은 compose로 관리되는 로컬 OpenBao에서만 동작합니다.
 - `--openbao-url`: CLI 기본값(`http://localhost:8200`)에 고정해야
   합니다. 다른 값은 어떤 파괴적 동작이 시작되기 전에 거부됩니다.
   `reinit`은 compose로 관리되는 로컬 OpenBao에서만 동작하므로,

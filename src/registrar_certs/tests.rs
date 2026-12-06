@@ -1827,6 +1827,7 @@ fn bootstrap_pins_are_selected_only_for_a_repairable_bundle() {
     let dir = tempfile::tempdir().expect("temporary directory");
     let pin = "00".repeat(32);
     let missing = crate::config::TrustSettings {
+        allow_classical_key_exchange: false,
         ca_bundle_path: Some(dir.path().join("missing-bundle.pem")),
         trusted_ca_sha256: vec![pin.clone()],
     };
@@ -1840,6 +1841,7 @@ fn bootstrap_pins_are_selected_only_for_a_repairable_bundle() {
     let ca = TestCa::new("anchor.example");
     std::fs::write(&usable_path, &ca.root_pem).expect("write bundle");
     let usable = crate::config::TrustSettings {
+        allow_classical_key_exchange: false,
         ca_bundle_path: Some(usable_path),
         trusted_ca_sha256: vec![pin.clone()],
     };
@@ -1851,6 +1853,7 @@ fn bootstrap_pins_are_selected_only_for_a_repairable_bundle() {
     let unreadable_path = dir.path().join("unreadable-bundle.pem");
     std::fs::create_dir_all(&unreadable_path).expect("directory at the bundle path");
     let unreadable = crate::config::TrustSettings {
+        allow_classical_key_exchange: false,
         ca_bundle_path: Some(unreadable_path),
         trusted_ca_sha256: vec![pin],
     };

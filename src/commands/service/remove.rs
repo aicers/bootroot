@@ -6,7 +6,7 @@ use bootroot::fs_util;
 use bootroot::fs_util::SecretsTree;
 use bootroot::openbao::OpenBaoClient;
 use bootroot::service_material::{
-    ResourceOutcome, ServiceResource, service_kv_path, teardown_service_material,
+    ResourceOutcome, ServiceResource, service_kv_path, teardown_service_material_checked,
 };
 use bootroot::trust_bootstrap::{
     SERVICE_EAB_KV_SUFFIX, SERVICE_RESPONDER_HMAC_KV_SUFFIX, SERVICE_SECRET_ID_KV_SUFFIX,
@@ -146,8 +146,12 @@ pub(crate) async fn run_service_remove(
     }
 
     let auth = resolve_runtime_auth(&args.runtime_auth, true, messages)?;
-    let mut client = OpenBaoClient::with_local_trust(&state.openbao_url, state.secrets_dir())
-        .with_context(|| messages.error_openbao_client_create_failed())?;
+    let mut client = OpenBaoClient::with_local_trust(
+        &state.openbao_url,
+        state.secrets_dir(),
+        state.openbao_allow_classical_key_exchange,
+    )
+    .with_context(|| messages.error_openbao_client_create_failed())?;
     authenticate_openbao_client(&mut client, &auth, messages).await?;
 
     let mut report = TeardownReport::default();
@@ -159,10 +163,10 @@ pub(crate) async fn run_service_remove(
     // The shared teardown derives the role and policy names from the
     // registration id, which is exactly what `service add` persisted into
     // `entry.approle`, so the plan printed above names the same two
-    // resources this deletes. It attempts every resource and never
-    // short-circuits; this adapter turns the per-resource outcomes back
-    // into the operator-facing lines this command has always printed.
-    let shared = teardown_service_material(
+    // resources this deletes. An identified external handshake failure
+    // stops immediately; other failures retain the per-resource attempts.
+    // This adapter renders their outcomes as the operator-facing lines.
+    let (shared, external_error) = teardown_service_material_checked(
         &client,
         &state.kv_mount,
         &entry.registration_id,
@@ -171,6 +175,10 @@ pub(crate) async fn run_service_remove(
     .await;
     for attempt in shared.attempts() {
         report.record_resource(&attempt.resource, &attempt.outcome, messages);
+    }
+
+    if let Some(error) = external_error {
+        return Err(error).context(messages.service_remove_partial_failure(&args.registration_id));
     }
 
     // On-disk artifacts (opt-in). These are local, but a failure here

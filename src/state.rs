@@ -69,6 +69,8 @@ pub(crate) struct InfraCertEntry {
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct StateFile {
     pub(crate) openbao_url: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) openbao_allow_classical_key_exchange: bool,
     pub(crate) kv_mount: String,
     #[serde(default)]
     pub(crate) secrets_dir: Option<PathBuf>,
@@ -1470,5 +1472,34 @@ mod tests {
         let json = serde_json::to_string(&strategy).expect("serialize");
         let parsed: ReloadStrategy = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(parsed, strategy);
+    }
+}
+
+#[cfg(test)]
+mod external_profile_tests {
+    use super::StateFile;
+
+    #[test]
+    fn old_state_defaults_to_false_and_only_true_serializes() {
+        let mut state: StateFile = serde_json::from_str(
+            r#"{"openbao_url":"https://example.invalid","kv_mount":"secret"}"#,
+        )
+        .unwrap();
+        assert!(!state.openbao_allow_classical_key_exchange);
+        let old = serde_json::to_value(&state).unwrap();
+        assert!(old.get("openbao_allow_classical_key_exchange").is_none());
+        state.openbao_allow_classical_key_exchange = true;
+        let json = serde_json::to_string(&state).unwrap();
+        assert!(
+            serde_json::from_str::<StateFile>(&json)
+                .unwrap()
+                .openbao_allow_classical_key_exchange
+        );
+        assert_eq!(
+            serde_json::to_value(&state)
+                .unwrap()
+                .get("openbao_allow_classical_key_exchange"),
+            Some(&serde_json::Value::Bool(true))
+        );
     }
 }

@@ -1,3 +1,5 @@
+pub mod external;
+
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
@@ -35,7 +37,9 @@ pub(crate) const OPENBAO_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// [`TrustSettings`].
 ///
 /// Two modes:
-/// - **System roots** (no `ca_bundle_path`): default webpki verification.
+/// - **System roots** (no `ca_bundle_path`): OS trust store verification through
+///   `rustls-platform-verifier`, with the default profile unless
+///   `trust.allow_classical_key_exchange` selects library defaults.
 /// - **Custom CA bundle** (with optional SHA-256 pinning): loads the bundle
 ///   and optionally enforces certificate pins, using the default profile
 ///   over TLS 1.3 only.
@@ -57,7 +61,7 @@ pub fn build_http_client(trust: &TrustSettings) -> Result<Client> {
         if !trust.trusted_ca_sha256.is_empty() {
             anyhow::bail!("trust.ca_bundle_path must be set when trust is configured");
         }
-        return Client::builder()
+        return external_http_client_builder(trust.allow_classical_key_exchange)?
             .build()
             .context("Failed to build HTTP client");
     };
@@ -80,6 +84,65 @@ pub fn build_http_client(trust: &TrustSettings) -> Result<Client> {
         .use_preconfigured_tls(config)
         .build()
         .context("Failed to build trusted HTTP client")
+}
+
+/// Builds the external HTTP transport, preserving the OS trust store.
+pub(crate) fn external_http_client_builder(
+    classical_allowed: bool,
+) -> Result<reqwest::ClientBuilder> {
+    install_crypto_provider();
+    let builder = Client::builder();
+    if classical_allowed {
+        return Ok(builder);
+    }
+    let provider = Arc::new(default_profile_provider());
+    let verifier = rustls_platform_verifier::Verifier::new(provider.clone())
+        .context("loading the OS trust store for external TLS")?;
+    Ok(builder.use_preconfigured_tls(external_client_config(provider, verifier)?))
+}
+
+fn external_client_config(
+    provider: Arc<rustls::crypto::CryptoProvider>,
+    verifier: rustls_platform_verifier::Verifier,
+) -> Result<ClientConfig> {
+    Ok(ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .context("configuring the default external TLS 1.3 profile")?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_no_client_auth())
+}
+
+#[cfg(test)]
+pub(crate) fn external_client_with_extra_roots(
+    classical_allowed: bool,
+    roots: Vec<CertificateDer<'static>>,
+) -> Client {
+    install_crypto_provider();
+    let provider = if classical_allowed {
+        rustls::crypto::CryptoProvider::get_default()
+            .expect("installed")
+            .clone()
+    } else {
+        Arc::new(default_profile_provider())
+    };
+    let verifier =
+        rustls_platform_verifier::Verifier::new_with_extra_roots(roots, provider.clone())
+            .expect("OS verifier with fixture roots");
+    let config = if classical_allowed {
+        ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .expect("library versions")
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(verifier))
+            .with_no_client_auth()
+    } else {
+        external_client_config(provider, verifier).expect("external profile")
+    };
+    Client::builder()
+        .use_preconfigured_tls(config)
+        .build()
+        .expect("test client")
 }
 
 /// Builds a TLS configuration that establishes trust solely from certificates
@@ -192,8 +255,8 @@ pub(crate) fn build_tls13_client_config_from_pem(pem_content: &str) -> Result<Cl
 }
 
 /// Builds a [`reqwest::Client`] whose trust store is the union of the
-/// Mozilla webpki root certificates (the same set the default `Client`
-/// ships with) and the given PEM-encoded CA bundle.
+/// Mozilla webpki root certificates and the given PEM-encoded CA bundle.
+/// The default `Client` instead uses the OS trust store.
 ///
 /// This is the trust path the CLI uses for state-backed `OpenBao`
 /// connections after `init` has written a step-ca bundle to
@@ -281,11 +344,11 @@ fn parse_pem_private_key(key_pem: &str) -> Result<rustls::pki_types::PrivateKeyD
         .ok_or_else(|| anyhow::anyhow!("the client private key PEM contained no private key"))
 }
 
-/// Returns the default-profile provider for bootroot's TLS servers and internal clients.
+/// Returns the default-profile provider for bootroot's TLS servers and clients.
 ///
 /// Restricts aws-lc-rs to the hybrid post-quantum group and TLS 1.3 cipher
-/// suites, keeping every other field unchanged. Servers and internal clients
-/// use this explicitly, independently of the process-default provider.
+/// suites, keeping every other field unchanged. All clients without classical
+/// key exchange allowed use this independently of the process-default provider.
 #[must_use]
 pub fn default_profile_provider() -> rustls::crypto::CryptoProvider {
     let base = rustls::crypto::aws_lc_rs::default_provider();
@@ -304,6 +367,8 @@ pub fn default_profile_provider() -> rustls::crypto::CryptoProvider {
 
 /// Installs aws-lc-rs as the process-default rustls `CryptoProvider`.
 ///
+/// Only external clients allowing classical key exchange use this provider
+/// (and plaintext HTTP clients, where it has no effect).
 /// A provider that is already installed is kept: the call is idempotent,
 /// so every entry point that builds a TLS configuration may make it.
 pub fn install_crypto_provider() {
@@ -1480,6 +1545,7 @@ mod tests {
             for trusted_ca_sha256 in [Vec::new(), pins.clone()] {
                 clients.push(
                     build_http_client(&TrustSettings {
+                        allow_classical_key_exchange: true,
                         ca_bundle_path: Some(bundle.clone()),
                         trusted_ca_sha256,
                     })
@@ -1499,11 +1565,14 @@ mod tests {
                     }
                 );
             }
-            for local in [false, true] {
+            for local in 0..3 {
                 let (port, task) = serve_once(server.clone()).await;
-                let url = format!("https://localhost:{port}");
-                let client = if local {
-                    OpenBaoClient::with_local_trust(&url, dir.path())
+                let url = format!(
+                    "{}://localhost:{port}",
+                    if local == 2 { "HTTPS" } else { "https" }
+                );
+                let client = if local > 0 {
+                    OpenBaoClient::with_local_trust(&url, dir.path(), local == 2)
                 } else {
                     OpenBaoClient::with_pem_trust(&url, &pem, &pins)
                 }
@@ -1533,15 +1602,62 @@ mod tests {
         let certs = dir.path().join("certs");
         std::fs::create_dir(&certs).expect("certs");
         std::fs::write(certs.join("root_ca.crt"), "not a certificate").expect("bundle");
-        crate::openbao::OpenBaoClient::with_local_trust(&server.uri(), dir.path())
-            .expect("HTTP does not read TLS trust")
-            .health_check()
-            .await
-            .expect("HTTP health check");
+        for allowed in [false, true] {
+            crate::openbao::OpenBaoClient::with_local_trust(&server.uri(), dir.path(), allowed)
+                .expect("HTTP does not read TLS trust")
+                .health_check()
+                .await
+                .expect("HTTP health check");
+        }
+    }
+
+    fn offered_versions(records: &[u8]) -> Vec<u16> {
+        fn take<'a>(bytes: &mut &'a [u8], count: usize) -> &'a [u8] {
+            let (head, tail) = bytes.split_at(count);
+            *bytes = tail;
+            head
+        }
+        fn number(bytes: &mut &[u8]) -> u16 {
+            u16::from_be_bytes(take(bytes, 2).try_into().unwrap())
+        }
+        let mut records = records;
+        let mut hello = Vec::new();
+        while !records.is_empty() {
+            take(&mut records, 3); // record content type and legacy version
+            let size = usize::from(number(&mut records));
+            hello.extend_from_slice(take(&mut records, size));
+        }
+        let mut bytes = hello.as_slice();
+        take(&mut bytes, 4 + 2 + 32); // handshake header, legacy version, random
+        let session_size = usize::from(*take(&mut bytes, 1).first().unwrap());
+        take(&mut bytes, session_size);
+        let cipher_size = usize::from(number(&mut bytes));
+        take(&mut bytes, cipher_size);
+        let compression_size = usize::from(*take(&mut bytes, 1).first().unwrap());
+        take(&mut bytes, compression_size);
+        let extensions_size = usize::from(number(&mut bytes));
+        let mut extensions = take(&mut bytes, extensions_size);
+        while !extensions.is_empty() {
+            let kind = number(&mut extensions);
+            let size = usize::from(number(&mut extensions));
+            let mut payload = take(&mut extensions, size);
+            if kind == 43 {
+                // supported_versions, RFC 8446 section 4.2.1
+                let size = usize::from(*take(&mut payload, 1).first().unwrap());
+                assert_eq!(payload.len(), size);
+                return payload
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|version| u16::from_be_bytes(*version))
+                    .collect();
+            }
+        }
+        panic!("ClientHello has no supported_versions extension");
     }
 
     #[tokio::test]
-    async fn external_clients_offer_the_process_default_groups() {
+    async fn external_clients_offer_the_selected_profile() {
         use tokio::io::AsyncReadExt as _;
 
         use crate::openbao::OpenBaoClient;
@@ -1554,7 +1670,9 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(expected.contains(&rustls::NamedGroup::X25519));
         let dir = tempfile::tempdir().expect("tempdir");
-        for kind in 0..3 {
+        for (kind, allowed) in
+            (0..5).flat_map(|kind| [false, true].map(move |allowed| (kind, allowed)))
+        {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
                 .expect("bind");
@@ -1562,45 +1680,181 @@ mod tests {
             let task = tokio::spawn(async move {
                 let (mut stream, _) = listener.accept().await.expect("accept");
                 let mut acceptor = rustls::server::Acceptor::default();
+                let mut records = Vec::new();
                 loop {
                     let mut buffer = [0; 8192];
                     let size = stream.read(&mut buffer).await.expect("ClientHello");
                     assert_ne!(size, 0, "client closed before ClientHello");
+                    records.extend_from_slice(&buffer[..size]);
                     acceptor
                         .read_tls(&mut &buffer[..size])
                         .expect("read records");
                     if let Some(accepted) = acceptor.accept().expect("accept ClientHello") {
-                        return accepted
-                            .client_hello()
-                            .named_groups()
-                            .expect("groups")
-                            .to_vec();
+                        return (
+                            accepted
+                                .client_hello()
+                                .named_groups()
+                                .expect("groups")
+                                .to_vec(),
+                            offered_versions(&records),
+                        );
                     }
                 }
             });
-            let url = format!("https://localhost:{port}");
+            let url = format!(
+                "{}://localhost:{port}",
+                if kind >= 3 { "HTTPS" } else { "https" }
+            );
             match kind {
                 0 => {
-                    let _ = build_http_client(&TrustSettings::default())
-                        .expect("public roots")
-                        .get(&url)
-                        .send()
-                        .await;
+                    let _ = build_http_client(&TrustSettings {
+                        allow_classical_key_exchange: allowed,
+                        ..Default::default()
+                    })
+                    .expect("public roots")
+                    .get(&url)
+                    .send()
+                    .await;
                 }
-                1 => {
-                    let _ = OpenBaoClient::new(&url)
-                        .expect("OpenBao")
-                        .health_check()
-                        .await;
+                1 | 3 => {
+                    let _ = if allowed {
+                        OpenBaoClient::new_allowing_classical_key_exchange(&url)
+                    } else {
+                        OpenBaoClient::new(&url)
+                    }
+                    .expect("OpenBao")
+                    .health_check()
+                    .await;
                 }
                 _ => {
-                    let _ = OpenBaoClient::with_local_trust(&url, dir.path())
+                    let _ = OpenBaoClient::with_local_trust(&url, dir.path(), allowed)
                         .expect("no bundle")
                         .health_check()
                         .await;
                 }
             }
-            assert_eq!(task.await.expect("hello task"), expected);
+            let (groups, versions) = task.await.expect("hello task");
+            assert_eq!(
+                versions,
+                if allowed {
+                    vec![0x0304, 0x0303]
+                } else {
+                    vec![0x0304]
+                }
+            );
+            assert_eq!(
+                groups,
+                if allowed {
+                    expected.clone()
+                } else {
+                    vec![rustls::NamedGroup::X25519MLKEM768]
+                }
+            );
+        }
+    }
+    #[tokio::test]
+    async fn external_profile_handshakes_and_classified_failures() {
+        use crate::tls::external::{
+            ExternalPeer, ExternalTlsCause, classify_external_error, external_tls_failure,
+        };
+        for mode in 0..3 {
+            let version = if mode == 2 {
+                &rustls::version::TLS12
+            } else {
+                &rustls::version::TLS13
+            };
+            let (pem, mut server) = server_config_speaking(&[version]);
+            restrict_server(
+                &mut server,
+                if mode == 0 {
+                    rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768
+                } else {
+                    rustls::crypto::aws_lc_rs::kx_group::X25519
+                },
+                &[version],
+            );
+            for allowed in [false, true] {
+                let client = external_client_with_extra_roots(
+                    allowed,
+                    parse_pem_to_cert_list(pem.as_bytes()).unwrap(),
+                );
+                let (port, task) = serve_once(server.clone()).await;
+                let result = client
+                    .get(format!("https://localhost:{port}/private?query=hidden"))
+                    .send()
+                    .await;
+                if mode == 0 || allowed {
+                    result.unwrap();
+                    assert_eq!(
+                        task.await.unwrap(),
+                        Some(if mode == 0 {
+                            rustls::NamedGroup::X25519MLKEM768
+                        } else {
+                            rustls::NamedGroup::X25519
+                        })
+                    );
+                } else {
+                    let err =
+                        classify_external_error(result.unwrap_err(), ExternalPeer::Acme, allowed);
+                    let failure = external_tls_failure(&err).unwrap();
+                    assert_eq!(failure.cause(), ExternalTlsCause::Handshake, "{err:?}");
+                    assert!(failure.identified(), "{err:?}");
+                    assert!(failure.to_string().contains("localhost"));
+                    assert!(failure.to_string().contains("allow_classical_key_exchange"));
+                    assert_eq!(task.await.unwrap(), None);
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn external_profiles_preserve_certificate_verification_and_retries() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::tls::external::{
+            ExternalPeer, ExternalTlsCause, classify_external_error, external_tls_failure,
+        };
+
+        let (_, mut server) = server_config_speaking(&[&rustls::version::TLS13]);
+        restrict_server(
+            &mut server,
+            rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+            &[&rustls::version::TLS13],
+        );
+        for allowed in [false, true] {
+            let client = build_http_client(&TrustSettings {
+                allow_classical_key_exchange: allowed,
+                ..Default::default()
+            })
+            .unwrap();
+            let attempts = AtomicUsize::new(0);
+            let sleeps = AtomicUsize::new(0);
+            let error = crate::utils::retry_with_backoff_and_sleep(
+                || async {
+                    attempts.fetch_add(1, Ordering::SeqCst);
+                    let (port, task) = serve_once(server.clone()).await;
+                    let result = client.get(format!("https://localhost:{port}")).send().await;
+                    assert_eq!(task.await.unwrap(), None);
+                    result.map(|_| ()).map_err(|error| {
+                        classify_external_error(error, ExternalPeer::Acme, allowed)
+                    })
+                },
+                |_| {
+                    sleeps.fetch_add(1, Ordering::SeqCst);
+                    std::future::ready(())
+                },
+                |_, _| {},
+                &[1, 2],
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(
+                external_tls_failure(&error).unwrap().cause(),
+                ExternalTlsCause::Certificate,
+                "{error:?}"
+            );
+            assert_eq!(attempts.load(Ordering::SeqCst), 3);
+            assert_eq!(sleeps.load(Ordering::SeqCst), 2);
         }
     }
 }

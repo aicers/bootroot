@@ -450,3 +450,68 @@ async fn oneshot_normal_run_without_trust_fails() -> Result<()> {
     fixture.handle.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn public_root_oneshot_reports_classical_only_peer_to_stderr_in_both_locales() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let fixture = generate_simple_self_signed(vec!["localhost".to_owned()])?;
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519];
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![fixture.cert.der().clone()],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(fixture.signing_key.serialize_der()).into(),
+        )?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!(
+        "https://127.0.0.1:{}/directory",
+        listener.local_addr()?.port()
+    );
+    let connections = Arc::new(AtomicUsize::new(0));
+    let count = connections.clone();
+    let task = tokio::spawn(async move {
+        let acceptor = TlsAcceptor::from(Arc::new(config));
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            count.fetch_add(1, Ordering::SeqCst);
+            assert!(acceptor.accept(stream).await.is_err());
+        }
+    });
+    let tmp = tempdir()?;
+    let responder = MockServer::start().await;
+    mount_responder_admin_mock(&responder).await;
+    let (config, _, _) = write_agent_config(tmp.path(), &url, &responder.uri(), None)?;
+    // Both directory and issuance retry budgets exceed one; no retry should run.
+    let config_text = fs::read_to_string(&config)?.replace(
+        "directory_fetch_attempts = 1",
+        "directory_fetch_attempts = 4",
+    );
+    fs::write(&config, config_text)?;
+    for (locale, expected) in [
+        ("en", "TLS handshake with 127.0.0.1 failed"),
+        ("ko", "127.0.0.1와(과)의 TLS 핸드셰이크 실패"),
+    ] {
+        let config = config.clone();
+        let output = tokio::task::spawn_blocking(move || {
+            Command::new(env!("CARGO_BIN_EXE_bootroot-agent"))
+                .args(["--config", config.to_str().unwrap(), "--oneshot"])
+                .env("BOOTROOT_LANG", locale)
+                .output()
+                .unwrap()
+        })
+        .await?;
+        assert_eq!(output.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "{stderr}");
+        assert!(
+            stderr.contains("allow_classical_key_exchange = true"),
+            "{stderr}"
+        );
+    }
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert_eq!(connections.load(Ordering::SeqCst), 2);
+    Ok(())
+}

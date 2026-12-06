@@ -86,6 +86,9 @@ where
             Ok(()) => return Ok(()),
             Err(err) => {
                 on_error(attempt + 1, &err);
+                if crate::tls::external::is_identified_handshake_failure(&err) {
+                    return Err(err);
+                }
                 last_err = Some(err);
                 if let Some(delay) = delays.get(attempt) {
                     sleep_fn(Duration::from_secs(*delay)).await;

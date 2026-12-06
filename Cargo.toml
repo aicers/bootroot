@@ -21,11 +21,15 @@ reqwest = { version = "0.13", default-features = false, features = [
 libc = "0.2"
 aws-lc-rs = "1"
 # `prefer-post-quantum` puts X25519MLKEM768 first among the aws-lc-rs
-# process-default provider's key exchange groups (`install_crypto_provider`).
+# process-default provider's groups for external clients that opt into classical
+# key exchange (`install_crypto_provider`).
 # No default-profile configuration relies on it. 0.23.46 is the first release
 # that records the server's choice of group only after the server is
 # authenticated (RUSTSEC-2026-0349).
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"] }
+# Preserves the OS trust store when selecting an explicit external TLS profile.
+# Already present transitively through reqwest.
+rustls-platform-verifier = "0.7"
 rustls-pemfile = "2"
 # The `*at` calls (`openat`, `mkdirat`, `renameat`, `unlinkat`, `statat`,
 # `readlinkat`) and `Dir` that `fs_util::SecretsTree` walks `secrets/`

@@ -327,6 +327,12 @@ setup instead of the CLI.
 - `--image-archive-dir`: local image archive directory (optional)
 - `--restart-policy`: container restart policy (default `always`)
 - `--openbao-url`: OpenBao API URL (default `http://localhost:8200`)
+- `--openbao-allow-classical-key-exchange`: allow library-default key exchange
+  (X25519MLKEM768 first, then classical groups) and TLS 1.2 or later for HTTPS
+  OpenBao verified against the OS trust store, only while no local CA bundle
+  exists under `<secrets_dir>/certs/`. No effect with a local bundle (always
+  X25519MLKEM768 over TLS 1.3) or on HTTP. Default `false`; otherwise follows
+  `state.json`. `bootroot init` records the flag for later commands.
 - `--openbao-unseal-from-file`: read OpenBao unseal keys from file
   (dev/test only, environment variable: `OPENBAO_UNSEAL_FILE`)
 
@@ -440,6 +446,10 @@ and `--no-build` uses them as-is instead of rebuilding from source. See
   `--image-archive-dir` for an air-gapped install.
 - `--restart-policy`: container restart policy (default `always`)
 - `--openbao-url`: OpenBao API URL (default `http://localhost:8200`)
+- `--openbao-allow-classical-key-exchange`: accepted for CLI symmetry only.
+  `infra install` makes no OpenBao API connection and does not read or apply
+  this flag or the recorded setting. It preserves the recorded value when
+  rewriting `state.json`; use `bootroot init` to change it.
 - `--openbao-bind <IP>:<port>`: bind OpenBao to a
   non-loopback address for multi-host deployments (optional).
   Records the bind intent in state and generates a compose
@@ -687,8 +697,9 @@ init`, `bootroot status`, `bootroot reinit`, and `infra install`'s own
 `--openbao-url` is left at its default `http://localhost:8200`. An
 explicitly supplied `--openbao-url` is always used verbatim, and a
 recorded non-loopback OpenBao bind intent still wins over the host port
-during `reinit`. `rotate` and `service` read `state.openbao_url`, so
-they follow once `init` has recorded it.
+during `reinit`. `rotate` and `service` read `state.openbao_url` and
+`state.openbao_allow_classical_key_exchange`, so they follow the URL and
+profile setting once `init` has recorded them.
 
 step-ca and HTTP-01 client URLs are **not** derived from their host
 ports. A deployment running step-ca or the responder on a non-default
@@ -942,6 +953,12 @@ registers required secrets.
 Input priority is **CLI flags > environment variables > prompts/defaults**.
 
 - `--openbao-url`: OpenBao API URL (default `http://localhost:8200`)
+- `--openbao-allow-classical-key-exchange`: allow library-default key exchange
+  (X25519MLKEM768 first, then classical groups) and TLS 1.2 or later for HTTPS
+  OpenBao verified against the OS trust store, only while no local CA bundle
+  exists under `<secrets_dir>/certs/`. No effect with a local bundle (always
+  X25519MLKEM768 over TLS 1.3) or on HTTP. Default `false`, including when
+  re-running `init`; records the flag value in `state.json` for later commands.
 - `--kv-mount`: OpenBao KV v2 mount path (default `secret`)
 - `--secrets-dir`: secrets directory (default `secrets`)
 - `--compose-file`: compose file used for infra checks (default `docker-compose.yml`)
@@ -1192,6 +1209,10 @@ DB DSN host handling:
 
 ### Outputs
 
+- Records `openbao_allow_classical_key_exchange` in `state.json`: `true`
+  with the flag, otherwise `false` (omitted from JSON). Re-run `init` to
+  change the recorded value.
+
 - OpenBao init/unseal summary and AppRole outputs
 - `password.txt` and `secrets/config/ca.json` updates
 - step-ca init result and responder check status
@@ -1339,6 +1360,12 @@ Checks infra status (including containers) and OpenBao KV/AppRole status.
 
 - `--compose-file`: compose file path (default `docker-compose.yml`)
 - `--openbao-url`: OpenBao URL (default `http://localhost:8200`)
+- `--openbao-allow-classical-key-exchange`: allow library-default key exchange
+  (X25519MLKEM768 first, then classical groups) and TLS 1.2 or later for HTTPS
+  OpenBao verified against the OS trust store, only while no local CA bundle
+  exists under `<secrets_dir>/certs/`. No effect with a local bundle (always
+  X25519MLKEM768 over TLS 1.3) or on HTTP. Default `false`; otherwise follows
+  `state.json`. `bootroot init` records the flag for later commands.
 - `--kv-mount`: OpenBao KV v2 mount path (default `secret`)
 - `--root-token`: token for KV/AppRole checks
   (optional, environment variable: `OPENBAO_ROOT_TOKEN`)
@@ -2248,6 +2275,12 @@ Common:
 - `--state-file`: path to `state.json` (optional)
 - `--compose-file`: compose file path (default `docker-compose.yml`)
 - `--openbao-url`: OpenBao API URL (optional)
+- `--openbao-allow-classical-key-exchange`: allow library-default key exchange
+  (X25519MLKEM768 first, then classical groups) and TLS 1.2 or later for HTTPS
+  OpenBao verified against the OS trust store, only while no local CA bundle
+  exists under `<secrets_dir>/certs/`. No effect with a local bundle (always
+  X25519MLKEM768 over TLS 1.3) or on HTTP. Default `false`; otherwise follows
+  `state.json`. `bootroot init` records the flag for later commands.
 - `--kv-mount`: OpenBao KV mount path (optional)
 - `--secrets-dir`: secrets directory (optional)
 - `--auth-mode`: runtime auth mode (`auto`, `root`, `approle`, default `auto`)
@@ -3351,6 +3384,8 @@ operator-managed runbook for those.
 
 ### Inputs
 
+- `--openbao-allow-classical-key-exchange`: refused like an explicit
+  `--openbao-url`; reinit operates only on compose-managed local OpenBao.
 - `--openbao-url`: must be left at the CLI default
   (`http://localhost:8200`). Any other value is rejected before any
   destructive operation begins because `reinit` only operates on

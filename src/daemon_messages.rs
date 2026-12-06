@@ -18,6 +18,12 @@ pub fn audit_store_reload_rejection_message(rejection: &AuditStoreReloadRejectio
     DaemonMessages::from_environment().audit_store_reload_rejected(rejection)
 }
 
+/// Renders an external transport failure in the agent's environment-selected locale.
+#[must_use]
+pub fn external_tls_failure_message(error: &anyhow::Error) -> Option<String> {
+    DaemonMessages::from_environment().external_tls_failure(error)
+}
+
 /// The localized messages `bootroot-agent` gives the operator: the
 /// unavailable registrar handler's, and the rooted registrar endpoint
 /// daemon's refusals.
@@ -27,6 +33,10 @@ pub(crate) struct DaemonMessages {
 }
 
 impl DaemonMessages {
+    pub(crate) fn external_tls_failure(self, error: &anyhow::Error) -> Option<String> {
+        crate::tls::external::external_tls_failure(error).map(|failure| failure.render(self.locale))
+    }
+
     /// Selects messages from `BOOTROOT_LANG`, falling back to English.
     ///
     /// An absent, non-UTF-8, or unsupported value selects English. A locale

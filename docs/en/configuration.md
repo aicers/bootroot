@@ -208,6 +208,7 @@ Controls HTTP-01 responder settings and retry behavior for ACME operations.
 
 ```toml
 [trust]
+allow_classical_key_exchange = false
 ca_bundle_path = "/etc/bootroot/ca-bundle.pem"
 trusted_ca_sha256 = ["<sha256-hex>"]
 ```
@@ -229,8 +230,13 @@ This section covers both mTLS trust and **ACME server TLS verification**.
 - `trusted_ca_sha256`: trusted CA fingerprint list (SHA-256 hex)
 - when both trust keys are configured, bootroot-agent verifies the ACME
   server with that bundle and fingerprint set
-- when trust is not configured, bootroot-agent falls back to the system CA
-  store; there is no flag that relaxes verification below that
+- `allow_classical_key_exchange`: default `false`. Without `ca_bundle_path`,
+  bootroot-agent verifies the ACME server against the system CA store and
+  offers only X25519MLKEM768 over TLS 1.3. `true` allows classical key
+  exchange and TLS 1.2 for that connection, using library defaults. It has
+  no effect with `ca_bundle_path`. An earlier bootroot-agent refuses this key.
+- when trust is not configured, bootroot-agent uses the system CA store;
+  verification is never relaxed
 
 `trusted_ca_sha256` must match real CA certificate fingerprints (not
 arbitrary values).
@@ -250,8 +256,8 @@ arbitrary values).
 - there is no runtime flag that disables or relaxes ACME server TLS
   verification. bootroot-agent always verifies, using the configured trust
   material when `[trust]` is set and the system CA store otherwise
-- a handshake that fails is fixed by correcting the trust anchors, the SANs
-  or the clock, never by accepting the certificate anyway
+- `allow_classical_key_exchange` does not relax certificate verification.
+  Fix certificate failures by correcting trust anchors, SANs or the clock
 
 #### 5) Recommended operating flow
 
@@ -279,8 +285,14 @@ bundle or a directly presented certificate whose fingerprint is pinned in
 
 #### 6) Failure/caution notes
 
-- a TLS failure against the ACME server means the trust material is wrong or
-  missing; apply it and retry rather than looking for a bypass
+- a TLS handshake failure can mean the external server or an intervening
+  relay refuses X25519MLKEM768 over TLS 1.3; only this cause is addressed by
+  `[trust] allow_classical_key_exchange = true` without a CA bundle
+- certificate verification failures require correcting the trust material,
+  certificate SANs or clock; the setting never bypasses verification
+- TCP failures require fixing name resolution, reachability or the listener
+- identified handshake failures are returned immediately without retrying;
+  see [External TLS failures](troubleshooting.md#external-acme-or-openbao-tls-handshake-failures)
 - in single-step-ca setups, reusing one `ca_bundle_path` for both mTLS and
   ACME verification is acceptable
 

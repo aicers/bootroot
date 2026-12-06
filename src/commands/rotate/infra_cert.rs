@@ -758,6 +758,7 @@ mod tests {
                 compose_file: compose_dir.join("docker-compose.yml"),
             },
             openbao: OpenBaoOverrideArgs {
+                openbao_allow_classical_key_exchange: false,
                 openbao_url: None,
                 kv_mount: None,
             },
@@ -885,6 +886,7 @@ mod tests {
                 compose_file: compose_dir.join("docker-compose.yml"),
             },
             openbao: OpenBaoOverrideArgs {
+                openbao_allow_classical_key_exchange: false,
                 openbao_url: None,
                 kv_mount: None,
             },
@@ -1006,6 +1008,7 @@ mod tests {
                 compose_file: compose_dir.join("docker-compose.yml"),
             },
             openbao: OpenBaoOverrideArgs {
+                openbao_allow_classical_key_exchange: false,
                 openbao_url: None,
                 kv_mount: None,
             },
@@ -1167,6 +1170,7 @@ mod tests {
                 compose_file: compose_dir.join("docker-compose.yml"),
             },
             openbao: OpenBaoOverrideArgs {
+                openbao_allow_classical_key_exchange: false,
                 openbao_url: None,
                 kv_mount: None,
             },
@@ -1306,6 +1310,7 @@ mod tests {
                 compose_file: dir.path().join("docker-compose.yml"),
             },
             openbao: OpenBaoOverrideArgs {
+                openbao_allow_classical_key_exchange: false,
                 openbao_url: None,
                 kv_mount: None,
             },

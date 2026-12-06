@@ -1014,6 +1014,9 @@ pub struct RetrySettings {
 #[derive(Debug, Deserialize, Clone, Default)]
 #[serde(deny_unknown_fields)]
 pub struct TrustSettings {
+    /// Allows library-default key exchange and TLS versions for public-root ACME.
+    #[serde(default)]
+    pub allow_classical_key_exchange: bool,
     #[serde(default)]
     pub ca_bundle_path: Option<PathBuf>,
     #[serde(default)]
@@ -3994,5 +3997,27 @@ audit_store_enforcement = "directory"
         file.flush().unwrap();
         let settings = Settings::from_file(Some(file.path().to_path_buf())).unwrap();
         settings.validate().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod external_trust_tests {
+    use super::TrustSettings;
+    fn parse(input: &str) -> Result<TrustSettings, ::config::ConfigError> {
+        ::config::Config::builder()
+            .add_source(::config::File::from_str(input, ::config::FileFormat::Toml))
+            .build()?
+            .try_deserialize()
+    }
+
+    #[test]
+    fn classical_opt_in_defaults_and_unknown_keys() {
+        assert!(!parse("").unwrap().allow_classical_key_exchange);
+        assert!(
+            parse("allow_classical_key_exchange = true")
+                .unwrap()
+                .allow_classical_key_exchange
+        );
+        assert!(parse("allow_classical_key_exchange_typo = true").is_err());
     }
 }

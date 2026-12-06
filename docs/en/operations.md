@@ -4015,7 +4015,8 @@ This section covers how to operate two trust settings together:
   is logged.
 - bootroot-agent normally verifies the ACME server (step-ca) TLS
   certificate. If trust settings are configured, it uses the managed CA
-  bundle and pins; otherwise it uses the system CA store.
+  bundle and pins; otherwise it uses the system CA store and offers only
+  X25519MLKEM768 over TLS 1.3 unless `[trust] allow_classical_key_exchange = true`.
 - There is no CLI override that disables that verification. A run whose trust
   material is missing or wrong fails the handshake rather than continuing
   unverified.

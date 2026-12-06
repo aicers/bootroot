@@ -544,21 +544,23 @@ Where the crate handles key material or secrets:
 
 1. `default_profile_provider` in `src/tls.rs` is the one definition of the
    default profile: X25519MLKEM768 alone with TLS 1.3 cipher suites. Every
-   server and every internal client bootroot runs uses it. Internal clients
-   also restrict themselves to TLS 1.3.
-2. External clients keep library defaults through the process-default
-   provider installed by `install_crypto_provider`:
-   - `OpenBaoClient::new` trusts only public roots, for an external OpenBao
-     that may not support X25519MLKEM768.
-   - `OpenBaoClient::with_local_trust` falls back to `new` for a non-HTTPS
-     URL or when no local bundle exists. HTTPS then trusts only public
-     roots, for an external OpenBao that may not support X25519MLKEM768;
-     plain HTTP uses no TLS.
-   - `build_http_client` without `trust.ca_bundle_path` trusts only public
-     roots, for a public ACME server or publicly trusted external OpenBao
-     that may not support X25519MLKEM768.
+   server and every client, internal or external, with classical key exchange
+   not allowed uses it and restricts itself to TLS 1.3.
+2. Operator-configured external clients trust the OS store:
+   - The ACME client `build_http_client` without `trust.ca_bundle_path`
+     (`agent.toml` `server`) uses the default profile unless `[trust]`
+     `allow_classical_key_exchange = true` selects the process-default
+     provider (library defaults). Failure shows in the output and exit status
+     of `bootroot-agent --oneshot` and in the daemon's issuance log line.
+   - `OpenBaoClient::new` for `https://`, directly or as the `with_local_trust`
+     fallback without a local bundle (`--openbao-url`, `state.json`), uses
+     the default profile unless `--openbao-allow-classical-key-exchange` or
+     `state.json` `openbao_allow_classical_key_exchange` allows library
+     defaults. Failure shows in the CLI command's error output and exit
+     status. `http://` is plain HTTP.
+   Fixed external providers using the library defaults: None.
    List any new client toward an external service here in the same pull
-   request.
+   request, with its profile, the reason, and where its failure shows.
 3. Remaining exception: step-ca has no key-exchange group setting and
    still accepts clients offering only X25519. bootroot restricts it to
    TLS 1.3 through `ca.json`. bootroot's clients toward it offer only
@@ -566,6 +568,7 @@ Where the crate handles key material or secrets:
    If no step-ca release adds key-exchange group configuration by
    2027-06-30, re-decide the exception: TLS termination in front of
    step-ca, or a patched image.
+   External clients whose groups bootroot cannot set: None.
 
 ## Validation
 

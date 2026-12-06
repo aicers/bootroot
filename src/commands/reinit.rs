@@ -172,10 +172,15 @@ fn preflight_exposure_overrides(
 /// Returns an error when the scope check fails (external `OpenBao` or
 /// project mismatch), when destructive cleanup fails, or when the
 /// re-run of `init` fails.
+#[allow(clippy::too_many_lines)] // Ordered recovery steps preserve the destructive-operation boundary.
 pub(crate) async fn run_reinit(args: &ReinitArgs, messages: &Messages) -> Result<()> {
     let compose_file = &args.compose.compose_file;
     let compose_dir = compose_file_dir(compose_file);
     let state_path = StateFile::default_path();
+
+    if args.openbao.openbao_allow_classical_key_exchange {
+        anyhow::bail!(messages.error_reinit_classical_key_exchange());
+    }
 
     // Taken once for the whole recovery — the snapshot of the old
     // state, the two intermediate rewrites and the init pass that
@@ -205,6 +210,7 @@ pub(crate) async fn run_reinit(args: &ReinitArgs, messages: &Messages) -> Result
     // second init pass derives its own URL in `init_args_for_reinit`,
     // where a snapshotted non-loopback bind intent outranks the port.
     let openbao = OpenBaoArgs {
+        openbao_allow_classical_key_exchange: false,
         openbao_url: effective_openbao_url(&args.openbao.openbao_url, &compose_dir, None),
         kv_mount: args.openbao.kv_mount.clone(),
     };
@@ -337,6 +343,7 @@ pub(crate) async fn run_reinit(args: &ReinitArgs, messages: &Messages) -> Result
 
     // 11. Bring OpenBao back up via the existing infra up path.
     let infra_args = InfraUpArgs {
+        openbao_allow_classical_key_exchange: false,
         compose_file: ComposeFileArgs {
             compose_file: compose_file.clone(),
         },
@@ -590,6 +597,7 @@ fn resolve_expected_compose_project_excluding_container(
 /// metadata.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct DeploymentIntent {
+    pub(crate) openbao_allow_classical_key_exchange: bool,
     pub(crate) openbao_bind_addr: Option<String>,
     pub(crate) openbao_advertise_addr: Option<String>,
     pub(crate) http01_admin_bind_addr: Option<String>,
@@ -617,6 +625,7 @@ pub(crate) fn snapshot_deployment_intent(state_path: &Path) -> Result<Deployment
     }
     let state = StateFile::load(state_path)?;
     Ok(DeploymentIntent {
+        openbao_allow_classical_key_exchange: state.openbao_allow_classical_key_exchange,
         openbao_bind_addr: state.openbao_bind_addr,
         openbao_advertise_addr: state.openbao_advertise_addr,
         http01_admin_bind_addr: state.http01_admin_bind_addr,
@@ -702,6 +711,7 @@ async fn write_minimal_state_with_registrar_endpoint(
         policies: BTreeMap::new(),
         approles: BTreeMap::new(),
         services: BTreeMap::new(),
+        openbao_allow_classical_key_exchange: snapshot.openbao_allow_classical_key_exchange,
         openbao_bind_addr: snapshot.openbao_bind_addr.clone(),
         openbao_advertise_addr: snapshot.openbao_advertise_addr.clone(),
         http01_admin_bind_addr: snapshot.http01_admin_bind_addr.clone(),
@@ -1382,6 +1392,7 @@ fn init_args_for_reinit(
     openbao_host_port_env: Option<&str>,
 ) -> Box<InitArgs> {
     let mut openbao = args.openbao.clone();
+    openbao.openbao_allow_classical_key_exchange = snapshot.openbao_allow_classical_key_exchange;
     if openbao.openbao_url == crate::commands::init::DEFAULT_OPENBAO_URL {
         // A snapshotted non-loopback bind outranks the host port: the
         // restored deployment serves on the bind address, and the
@@ -1544,6 +1555,7 @@ mod tests {
         let mut policies = BTreeMap::new();
         policies.insert("policy".to_string(), "label".to_string());
         StateFile {
+            openbao_allow_classical_key_exchange: true,
             openbao_url: "https://192.168.1.10:8200".to_string(),
             kv_mount: "secret".to_string(),
             secrets_dir: Some(PathBuf::from("secrets")),
@@ -1589,6 +1601,7 @@ mod tests {
             snapshot.stepca_bind_addr.as_deref(),
             Some("192.168.1.10:9000")
         );
+        assert!(snapshot.openbao_allow_classical_key_exchange);
         assert_eq!(snapshot.infra_certs.len(), 1);
         // DeploymentIntent does not carry services / policies / approles
         // at all — the type itself is the test for the "drop" list.
@@ -1602,6 +1615,7 @@ mod tests {
         let snapshot = snapshot_deployment_intent(&state_path).expect("snapshot");
 
         let openbao = OpenBaoArgs {
+            openbao_allow_classical_key_exchange: false,
             openbao_url: "http://localhost:8200".to_string(),
             kv_mount: "secret".to_string(),
         };
@@ -1621,6 +1635,7 @@ mod tests {
         .unwrap();
 
         let rewritten = StateFile::load(&state_path).unwrap();
+        assert!(rewritten.openbao_allow_classical_key_exchange);
         assert!(
             rewritten.services.is_empty(),
             "service registry must be empty"
@@ -2915,6 +2930,7 @@ mod tests {
         let messages = test_messages();
         let mut buf = Vec::new();
         let snapshot = DeploymentIntent {
+            openbao_allow_classical_key_exchange: false,
             openbao_bind_addr: Some("192.168.1.10:8200".to_string()),
             openbao_advertise_addr: Some("192.168.1.10:8200".to_string()),
             http01_admin_bind_addr: Some("192.168.1.10:8080".to_string()),
@@ -3006,6 +3022,7 @@ mod tests {
     fn init_args_for_reinit_threads_root_token_output() {
         let reinit_args = ReinitArgs {
             openbao: OpenBaoArgs {
+                openbao_allow_classical_key_exchange: false,
                 openbao_url: "http://localhost:8200".to_string(),
                 kv_mount: "secret".to_string(),
             },
@@ -3046,6 +3063,7 @@ mod tests {
     fn init_args_for_reinit_threads_the_agent_config() {
         let reinit_args = ReinitArgs {
             openbao: OpenBaoArgs {
+                openbao_allow_classical_key_exchange: false,
                 openbao_url: crate::commands::init::DEFAULT_OPENBAO_URL.to_string(),
                 kv_mount: "secret".to_string(),
             },
@@ -3128,6 +3146,7 @@ mod tests {
     fn init_args_for_reinit_rewrites_url_from_non_loopback_bind() {
         let reinit_args = ReinitArgs {
             openbao: OpenBaoArgs {
+                openbao_allow_classical_key_exchange: false,
                 openbao_url: crate::commands::init::DEFAULT_OPENBAO_URL.to_string(),
                 kv_mount: "secret".to_string(),
             },
@@ -3192,6 +3211,7 @@ mod tests {
         fs::write(dir.path().join(".env"), "OPENBAO_HOST_PORT=18200\n").unwrap();
         let reinit_args = ReinitArgs {
             openbao: OpenBaoArgs {
+                openbao_allow_classical_key_exchange: false,
                 openbao_url: crate::commands::init::DEFAULT_OPENBAO_URL.to_string(),
                 kv_mount: "secret".to_string(),
             },
@@ -3243,6 +3263,7 @@ mod tests {
         fs::write(dir.path().join(".env"), "OPENBAO_HOST_PORT=18200\n").unwrap();
         let reinit_args = ReinitArgs {
             openbao: OpenBaoArgs {
+                openbao_allow_classical_key_exchange: false,
                 openbao_url: crate::commands::init::DEFAULT_OPENBAO_URL.to_string(),
                 kv_mount: "secret".to_string(),
             },
@@ -3313,6 +3334,7 @@ mod tests {
 
         let reinit_args = ReinitArgs {
             openbao: OpenBaoArgs {
+                openbao_allow_classical_key_exchange: false,
                 openbao_url: crate::commands::init::DEFAULT_OPENBAO_URL.to_string(),
                 kv_mount: "secret".to_string(),
             },
@@ -3354,6 +3376,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let reinit_args = ReinitArgs {
             openbao: OpenBaoArgs {
+                openbao_allow_classical_key_exchange: false,
                 openbao_url: crate::commands::init::DEFAULT_OPENBAO_URL.to_string(),
                 kv_mount: "secret".to_string(),
             },
@@ -3427,6 +3450,7 @@ mod tests {
 
         let reinit_args = ReinitArgs {
             openbao: OpenBaoArgs {
+                openbao_allow_classical_key_exchange: false,
                 openbao_url: crate::commands::init::DEFAULT_OPENBAO_URL.to_string(),
                 kv_mount: "secret".to_string(),
             },
@@ -3474,6 +3498,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let reinit_args = ReinitArgs {
             openbao: OpenBaoArgs {
+                openbao_allow_classical_key_exchange: false,
                 openbao_url: crate::commands::init::DEFAULT_OPENBAO_URL.to_string(),
                 kv_mount: "secret".to_string(),
             },
@@ -3534,6 +3559,30 @@ mod tests {
     /// Legitimate non-loopback recovery does not need this flag — the
     /// init pass URL is derived from the snapshotted bind in
     /// `init_args_for_reinit`.
+    #[tokio::test]
+    async fn reinit_refuses_classical_opt_in_before_touching_state_in_both_locales() {
+        use clap::Parser;
+        for (locale, expected) in [
+            ("en", "Refusing to start reinit"),
+            ("ko", "reinit 시작 거부"),
+        ] {
+            let cli = crate::cli::args::Cli::parse_from([
+                "bootroot",
+                "reinit",
+                "--openbao-allow-classical-key-exchange",
+            ]);
+            let crate::cli::args::CliCommand::Reinit(args) = cli.command else {
+                unreachable!()
+            };
+            let message = run_reinit(&args, &Messages::new(locale).unwrap())
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(message.contains(expected), "{message}");
+            assert!(message.contains("--openbao-allow-classical-key-exchange"));
+        }
+    }
+
     #[test]
     fn reject_explicit_openbao_url_blocks_non_default_url() {
         let messages = test_messages();
@@ -3587,6 +3636,7 @@ mod tests {
     fn effective_secrets_dir_prefers_snapshot_over_cli_default() {
         let reinit_args = ReinitArgs {
             openbao: OpenBaoArgs {
+                openbao_allow_classical_key_exchange: false,
                 openbao_url: crate::commands::init::DEFAULT_OPENBAO_URL.to_string(),
                 kv_mount: "secret".to_string(),
             },
@@ -3639,6 +3689,7 @@ mod tests {
 
         let reinit_args = ReinitArgs {
             openbao: OpenBaoArgs {
+                openbao_allow_classical_key_exchange: false,
                 openbao_url: crate::commands::init::DEFAULT_OPENBAO_URL.to_string(),
                 kv_mount: "secret".to_string(),
             },
@@ -3918,6 +3969,7 @@ mod tests {
             ..DeploymentIntent::default()
         };
         let openbao = OpenBaoArgs {
+            openbao_allow_classical_key_exchange: false,
             openbao_url: "http://localhost:8200".to_string(),
             kv_mount: "secret".to_string(),
         };
@@ -3968,6 +4020,7 @@ mod tests {
         );
 
         let openbao = OpenBaoArgs {
+            openbao_allow_classical_key_exchange: false,
             openbao_url: "http://localhost:8200".to_string(),
             kv_mount: "secret".to_string(),
         };
@@ -4004,6 +4057,7 @@ mod tests {
         original.save(&state_path).unwrap();
         let snapshot = snapshot_deployment_intent(&state_path).expect("snapshot");
         let openbao = OpenBaoArgs {
+            openbao_allow_classical_key_exchange: false,
             openbao_url: "http://localhost:8200".to_string(),
             kv_mount: "secret".to_string(),
         };
@@ -4057,6 +4111,7 @@ mod tests {
         assert!(snapshot.registrar_endpoint.is_none());
 
         let openbao = OpenBaoArgs {
+            openbao_allow_classical_key_exchange: false,
             openbao_url: "http://localhost:8200".to_string(),
             kv_mount: "secret".to_string(),
         };

@@ -25,6 +25,7 @@ use crate::commands::openbao_url::{OPENBAO_HOST_PORT_ENV, effective_openbao_url_
 use crate::i18n::Messages;
 use crate::state::StateFile;
 
+#[allow(clippy::too_many_lines)] // Collects independent status checks before rendering their combined summary.
 pub(crate) async fn run_status(args: &StatusArgs, messages: &Messages) -> Result<()> {
     let audit_status = load_audit_status(args, messages).await?;
     let services = default_infra_services();
@@ -40,11 +41,19 @@ pub(crate) async fn run_status(args: &StatusArgs, messages: &Messages) -> Result
         None
     };
     let openbao_url = status_openbao_url(args);
+    let allowed = args.openbao.openbao_allow_classical_key_exchange
+        || state
+            .as_ref()
+            .is_some_and(|state| state.openbao_allow_classical_key_exchange);
     let mut client = match state.as_ref().map(StateFile::secrets_dir) {
-        Some(secrets_dir) => OpenBaoClient::with_local_trust(&openbao_url, secrets_dir)
+        Some(secrets_dir) => OpenBaoClient::with_local_trust(&openbao_url, secrets_dir, allowed)
             .with_context(|| messages.error_openbao_client_create_failed())?,
-        None => OpenBaoClient::new(&openbao_url)
-            .with_context(|| messages.error_openbao_client_create_failed())?,
+        None => if allowed {
+            OpenBaoClient::new_allowing_classical_key_exchange(&openbao_url)
+        } else {
+            OpenBaoClient::new(&openbao_url)
+        }
+        .with_context(|| messages.error_openbao_client_create_failed())?,
     };
     let openbao_health = client
         .health_check()
@@ -125,6 +134,11 @@ pub(crate) async fn run_status(args: &StatusArgs, messages: &Messages) -> Result
     };
     print_status_summary(messages, &summary);
 
+    if let Err(error) = openbao_health
+        && bootroot::tls::external::external_tls_failure(&error).is_some()
+    {
+        return Err(error).context(messages.status_error_openbao_unreachable());
+    }
     if !infra_failures.is_empty() {
         anyhow::bail!(messages.status_error_infra_unhealthy(&infra_failures.join(", ")));
     }
@@ -624,6 +638,7 @@ mod tests {
             agent_config: None,
             compose: crate::cli::args::ComposeFileArgs { compose_file },
             openbao: crate::cli::args::OpenBaoArgs {
+                openbao_allow_classical_key_exchange: false,
                 openbao_url: openbao_url.to_string(),
                 kv_mount: "secret".to_string(),
             },
