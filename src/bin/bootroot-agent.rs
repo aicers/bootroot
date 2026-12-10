@@ -44,7 +44,7 @@ async fn main() -> ExitCode {
         },
         None => logging::init(journal_stream.as_deref()),
     };
-    match run(args).await {
+    match run(args, destination).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             match destination {
@@ -80,7 +80,7 @@ fn refuse_args(err: &clap::Error, destination: LogDestination) -> ExitCode {
     }
 }
 
-async fn run(args: Args) -> anyhow::Result<()> {
+async fn run(args: Args, destination: LogDestination) -> anyhow::Result<()> {
     info!("Starting Bootroot Agent (Rust)");
 
     if args.oneshot {
@@ -102,7 +102,14 @@ async fn run(args: Args) -> anyhow::Result<()> {
             Err(err) => {
                 error!("Failed to issue certificate: {err:?}");
                 for message in messages {
-                    eprintln!("{message}");
+                    match destination {
+                        // With `--log-file` nothing goes to standard
+                        // error, so the diagnostic joins the log.
+                        LogDestination::File => error!("{message}"),
+                        LogDestination::Journal | LogDestination::Other => {
+                            eprintln!("{message}");
+                        }
+                    }
                 }
                 std::process::exit(1);
             }

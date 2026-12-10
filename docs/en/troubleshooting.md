@@ -464,7 +464,8 @@ An identified handshake failure is returned at once without a directory,
 issuance or OpenBao startup retry. Certificate and TCP failures, and
 unclassified connect failures, keep their existing retry policy. The daemon's
 next scheduled renewal check still runs. The agent logs the classified
-message on issuance failure; `--oneshot` also writes it to stderr and exits 1.
+message on issuance failure; `--oneshot` also writes it to stderr and exits 1
+(with `--log-file`, as its own ERROR event in the log file instead of stderr).
 CLI commands show it in their selected language and exit 1.
 
 `status` prints its combined summary before returning a classified OpenBao

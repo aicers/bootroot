@@ -601,6 +601,66 @@ async fn public_root_oneshot_deduplicates_classified_failures() -> Result<()> {
 }
 
 #[tokio::test]
+async fn oneshot_with_log_file_logs_classified_failures_instead_of_stderr() -> Result<()> {
+    let (url, connections, task) = classical_only_fixture().await?;
+    let tmp = tempdir()?;
+    let responder = MockServer::start().await;
+    mount_responder_admin_mock(&responder).await;
+    let (config, _, _) = write_agent_config(tmp.path(), &url, &responder.uri(), None)?;
+    let log = tmp.path().join("agent.log");
+    let output = {
+        let config = config.clone();
+        let log = log.clone();
+        tokio::task::spawn_blocking(move || {
+            Command::new(env!("CARGO_BIN_EXE_bootroot-agent"))
+                .args([
+                    "--config",
+                    config.to_str().unwrap(),
+                    "--oneshot",
+                    "--log-file",
+                    log.to_str().unwrap(),
+                ])
+                .env_remove("JOURNAL_STREAM")
+                .env_remove("RUST_LOG")
+                .env("BOOTROOT_LANG", "en")
+                .output()
+                .expect("run oneshot with --log-file")
+        })
+        .await?
+    };
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let text = fs::read_to_string(&log)?;
+    assert!(text.contains("Failed to issue certificate:"), "{text}");
+    // The classified diagnostic, which goes to standard error without
+    // `--log-file`, is an ERROR event of its own after the failure.
+    let diagnostic = text
+        .lines()
+        .filter(|line| line.contains(" ERROR bootroot_agent: TLS handshake with 127.0.0.1 failed"))
+        .collect::<Vec<_>>();
+    assert_eq!(diagnostic.len(), 1, "{text}");
+    let diagnostic = diagnostic.first().expect("one diagnostic line");
+    assert!(
+        diagnostic.contains("allow_classical_key_exchange = true"),
+        "{diagnostic}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn oneshot_without_classified_failures_keeps_stderr_empty() -> Result<()> {
     // Plain HTTP is refused before connecting, without a classified TLS failure.
     let server = MockServer::start().await;

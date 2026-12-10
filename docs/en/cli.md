@@ -4042,7 +4042,10 @@ platform and even under systemd:
   `<path>.5`, `<path>.5` being the oldest.
 - If a rotation step fails, the agent keeps writing to the file it has open,
   reports the failure once on standard error, and tries again at the next
-  event past the limit. It does not exit.
+  event past the limit. It does not exit. The retry resumes at the step that
+  failed, so no step that succeeded is repeated and no further file is
+  deleted: if `<path>` was already renamed to `<path>.1` but the new `<path>`
+  cannot be opened, events keep going to `<path>.1` until it can.
 - Standard error still receives a panic report, and anything written before
   logging is set up, such as a refused command line.
 

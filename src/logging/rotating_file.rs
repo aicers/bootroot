@@ -44,6 +44,9 @@ struct State {
     /// The file events are written to. After a failed rotation this may
     /// be a file that has already been renamed away from `path`.
     file: File,
+    /// The step a failed rotation stopped at, where the next attempt
+    /// resumes; `None` when no rotation is under way.
+    pending: Option<Step>,
     /// Whether the current run of failed rotations has been reported.
     failure_reported: bool,
     rename: Rename,
@@ -74,6 +77,7 @@ impl RotatingFile {
             max_bytes,
             state: Mutex::new(State {
                 file,
+                pending: None,
                 failure_reported: false,
                 rename,
                 diagnostics,
@@ -101,9 +105,10 @@ impl RotatingFile {
     /// Rotates the files, or reports why it could not and keeps the open
     /// file; the next event past the limit tries again.
     fn rotate(&self, state: &mut State) {
-        match self.shift(&mut state.rename) {
+        match self.shift(state) {
             Ok(file) => {
                 state.file = file;
+                state.pending = None;
                 state.failure_reported = false;
             }
             Err(err) => {
@@ -123,21 +128,46 @@ impl RotatingFile {
 
     /// Deletes `<path>.5`, moves each `<path>.<n>` up by one and `<path>`
     /// to `<path>.1`, and opens a new `<path>`. A file that does not exist
-    /// is skipped; the first step that fails stops the rotation.
-    fn shift(&self, rename: &mut Rename) -> anyhow::Result<File> {
-        let oldest = self.rotated(KEPT_ROTATIONS);
-        match fs::remove_file(&oldest) {
-            Ok(()) => {}
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => {
-                return Err(err).with_context(|| format!("deleting {}", oldest.display()));
+    /// is skipped; the first step that fails stops the rotation, and the
+    /// next attempt resumes at that step rather than starting over.
+    ///
+    /// Starting over would repeat the steps that already succeeded: each
+    /// retry would delete another rotated file, and once `<path>` had been
+    /// moved to `<path>.1` without a new `<path>` opening, the file still
+    /// being written to would be shifted up and finally deleted, leaving
+    /// every later event in a file nobody can read.
+    fn shift(&self, state: &mut State) -> anyhow::Result<File> {
+        let mut step = state.pending.take().unwrap_or(Step::DeleteOldest);
+        loop {
+            let done = match step {
+                Step::DeleteOldest => {
+                    let oldest = self.rotated(KEPT_ROTATIONS);
+                    match fs::remove_file(&oldest) {
+                        Ok(()) => Ok(()),
+                        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+                        Err(err) => {
+                            Err(err).with_context(|| format!("deleting {}", oldest.display()))
+                        }
+                    }
+                }
+                Step::ShiftRotated(n) => {
+                    rename_if_present(&mut state.rename, &self.rotated(n), &self.rotated(n + 1))
+                }
+                Step::MoveLive => {
+                    rename_if_present(&mut state.rename, &self.path, &self.rotated(1))
+                }
+                Step::OpenNew => {
+                    return open_log_file(&self.path)
+                        .with_context(|| format!("opening {}", self.path.display()))
+                        .inspect_err(|_| state.pending = Some(Step::OpenNew));
+                }
+            };
+            if let Err(err) = done {
+                state.pending = Some(step);
+                return Err(err);
             }
+            step = step.next();
         }
-        for n in (1..KEPT_ROTATIONS).rev() {
-            rename_if_present(rename, &self.rotated(n), &self.rotated(n + 1))?;
-        }
-        rename_if_present(rename, &self.path, &self.rotated(1))?;
-        open_log_file(&self.path).with_context(|| format!("opening {}", self.path.display()))
     }
 
     /// Returns `<path>.<n>`.
@@ -145,6 +175,31 @@ impl RotatingFile {
         let mut name = OsString::from(self.path.as_os_str());
         name.push(format!(".{n}"));
         PathBuf::from(name)
+    }
+}
+
+/// One step of a rotation, in the order they run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    /// Deletes `<path>.5`.
+    DeleteOldest,
+    /// Renames `<path>.<n>` to `<path>.<n + 1>`, for `n` from 4 down to 1.
+    ShiftRotated(u32),
+    /// Renames `<path>` to `<path>.1`.
+    MoveLive,
+    /// Opens a new `<path>`.
+    OpenNew,
+}
+
+impl Step {
+    /// Returns the step after this one; [`Step::OpenNew`] is the last.
+    fn next(self) -> Self {
+        match self {
+            Self::DeleteOldest => Self::ShiftRotated(KEPT_ROTATIONS - 1),
+            Self::ShiftRotated(n) if n > 1 => Self::ShiftRotated(n - 1),
+            Self::ShiftRotated(_) => Self::MoveLive,
+            Self::MoveLive | Self::OpenNew => Self::OpenNew,
+        }
     }
 }
 
@@ -509,6 +564,122 @@ mod tests {
         );
         assert_eq!(read(&path), "three\n");
         assert_eq!(captured.text().lines().count(), 1);
+    }
+
+    /// Writes `was <n>` to each of `<path>.1` to `<path>.5`.
+    fn seed_rotated(path: &Path) {
+        for n in 1..=5 {
+            fs::write(rotated(path, n), format!("was {n}\n")).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_failed_open_keeps_the_moved_file_and_only_retries_the_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent.log");
+        seed_rotated(&path);
+        fs::write(&path, "the live file, past the limit\n").unwrap();
+        // The first time the live file is moved to `<path>.1`, a
+        // directory takes its name, so opening a new `<path>` fails until
+        // the directory is removed.
+        let rename: Rename = {
+            let live = path.clone();
+            let mut block_once = true;
+            Box::new(move |from, to| {
+                fs::rename(from, to)?;
+                if from == live && block_once {
+                    block_once = false;
+                    fs::create_dir(&live)?;
+                }
+                Ok(())
+            })
+        };
+        let captured = Captured::default();
+        let file = RotatingFile::open_with(&path, SMALL_LIMIT, rename, Box::new(captured.clone()))
+            .unwrap();
+
+        for event in ["one\n", "two\n", "three\n"] {
+            emit(&file, event);
+        }
+        assert_eq!(
+            read(&rotated(&path, 1)),
+            "the live file, past the limit\none\ntwo\nthree\n",
+            "the open file keeps its name and every event"
+        );
+        for n in 2..=5 {
+            assert_eq!(read(&rotated(&path, n)), format!("was {}\n", n - 1));
+        }
+        assert!(!rotated(&path, 6).exists());
+        let report = captured.text();
+        assert_eq!(report.lines().count(), 1, "reported once: {report}");
+        assert!(report.contains("opening"), "{report}");
+
+        // Once the name is free, the next event opens the new file and
+        // nothing is shifted again.
+        fs::remove_dir(&path).unwrap();
+        emit(&file, "four\n");
+        assert_eq!(read(&path), "four\n");
+        assert_eq!(mode(&path), 0o640);
+        assert_eq!(
+            read(&rotated(&path, 1)),
+            "the live file, past the limit\none\ntwo\nthree\n"
+        );
+        for n in 2..=5 {
+            assert_eq!(read(&rotated(&path, n)), format!("was {}\n", n - 1));
+        }
+        assert_eq!(captured.text().lines().count(), 1);
+
+        // Rotation then runs from the start again.
+        emit(&file, "five, past the limit\n");
+        emit(&file, "six\n");
+        assert_eq!(read(&path), "six\n");
+        assert_eq!(read(&rotated(&path, 1)), "four\nfive, past the limit\n");
+        assert_eq!(
+            read(&rotated(&path, 2)),
+            "the live file, past the limit\none\ntwo\nthree\n"
+        );
+        for n in 3..=5 {
+            assert_eq!(read(&rotated(&path, n)), format!("was {}\n", n - 2));
+        }
+    }
+
+    #[test]
+    fn a_failed_shift_resumes_without_deleting_another_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent.log");
+        seed_rotated(&path);
+        fs::write(&path, "the live file, past the limit\n").unwrap();
+        // Moving `<path>.2` to `<path>.3` fails twice, then works.
+        let rename: Rename = {
+            let second = rotated(&path, 2);
+            let mut failures_left = 2_u32;
+            Box::new(move |from, to| {
+                if from == second && failures_left > 0 {
+                    failures_left -= 1;
+                    return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+                }
+                fs::rename(from, to)
+            })
+        };
+        let captured = Captured::default();
+        let file = RotatingFile::open_with(&path, SMALL_LIMIT, rename, Box::new(captured.clone()))
+            .unwrap();
+
+        emit(&file, "one\n");
+        emit(&file, "two\n");
+        assert_eq!(read(&path), "the live file, past the limit\none\ntwo\n");
+        emit(&file, "three\n");
+        assert_eq!(read(&path), "three\n");
+        assert_eq!(
+            read(&rotated(&path, 1)),
+            "the live file, past the limit\none\ntwo\n"
+        );
+        // Only what was `<path>.5` is gone: the retries deleted nothing.
+        for n in 2..=5 {
+            assert_eq!(read(&rotated(&path, n)), format!("was {}\n", n - 1));
+        }
+        assert_eq!(entries(dir.path()).len(), 6, "{:?}", entries(dir.path()));
+        assert_eq!(captured.text().lines().count(), 1, "{}", captured.text());
     }
 
     #[test]
