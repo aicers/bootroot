@@ -9,13 +9,20 @@
 //! what the journal records itself. So under the journal every event is
 //! written as one prefixed line without either; elsewhere the output is
 //! the `fmt` subscriber's usual one.
+//!
+//! With `--log-file`, the output goes to a file the agent rotates itself
+//! instead, whatever standard output is.
+
+mod rotating_file;
 
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, IsTerminal as _, Write as _};
 use std::os::fd::{AsFd as _, BorrowedFd};
 use std::os::unix::fs::MetadataExt as _;
+use std::path::Path;
 
+use anyhow::Context as _;
 use tracing::level_filters::LevelFilter;
 use tracing::{Level, Metadata};
 use tracing_subscriber::EnvFilter;
@@ -39,6 +46,8 @@ pub enum LogDestination {
     Journal,
     /// Anything else: a terminal, a pipe, a file.
     Other,
+    /// The file `--log-file` names, which the agent rotates itself.
+    File,
 }
 
 /// The `(st_dev, st_ino)` of an open descriptor.
@@ -77,7 +86,8 @@ pub fn init(journal_stream: Option<&OsStr>) -> LogDestination {
                 tracing::error!("ignoring `{directive}`: {err}");
             }
         }
-        LogDestination::Other => {
+        // `detect` never answers `File`; only `init_file` does.
+        LogDestination::Other | LogDestination::File => {
             tracing_subscriber::fmt()
                 .with_env_filter(filter_builder.from_env_lossy())
                 .with_ansi(io::stdout().is_terminal())
@@ -88,6 +98,48 @@ pub fn init(journal_stream: Option<&OsStr>) -> LogDestination {
     destination
 }
 
+/// Sets up the process's logging to the file at `path`, whatever
+/// standard output and [`JOURNAL_STREAM_VAR`] are.
+///
+/// The file is opened for append, and created with mode `0640` when it
+/// does not exist. Every event is written to it whole, as the `fmt`
+/// subscriber formats it, with a timestamp and without ANSI colour, at
+/// the level `RUST_LOG` gives (INFO by default). Once the file is past
+/// 10 MiB, the next event first rotates it: `<path>.5` is deleted,
+/// `<path>.1`…`<path>.4` move up by one, `<path>` becomes `<path>.1` and
+/// a new `<path>` is opened. A failed rotation is reported once on
+/// standard error and retried at the next event past the limit, and
+/// logging carries on in the file already open. Panics are left to the
+/// default hook, which reports them on standard error.
+///
+/// # Errors
+///
+/// Returns an error, naming `path`, if the file cannot be opened; no
+/// subscriber is installed then.
+///
+/// # Panics
+///
+/// Panics if a global `tracing` subscriber is already installed, as
+/// `tracing_subscriber::fmt::init` does.
+pub fn init_file(path: &Path) -> anyhow::Result<LogDestination> {
+    let file = rotating_file::RotatingFile::open(path)
+        .with_context(|| format!("opening log file {}", path.display()))?;
+    let filter_builder = EnvFilter::builder().with_default_directive(LevelFilter::INFO.into());
+    let (filter, rejected) = journal_filter(
+        &filter_builder,
+        &std::env::var(EnvFilter::DEFAULT_ENV).unwrap_or_default(),
+    );
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_ansi(false)
+        .with_writer(file)
+        .init();
+    for (directive, err) in rejected {
+        tracing::error!("ignoring `{directive}`: {err}");
+    }
+    Ok(LogDestination::File)
+}
+
 /// Returns the filter `directives` (a `RUST_LOG` value) gives, and each
 /// directive it ignores with the reason.
 ///
@@ -96,9 +148,10 @@ pub fn init(journal_stream: Option<&OsStr>) -> LogDestination {
 /// subscriber exists to carry it. So the directives are checked here
 /// first and only the valid ones reach the builder, which then has
 /// nothing to print; the caller logs the rejected ones once the
-/// subscriber is installed. The filter is the one `from_env_lossy`
-/// builds from the same value, the default directive included when no
-/// directive is valid.
+/// subscriber is installed. A log file takes the same route, so the
+/// rejection lands in the file rather than on standard error. The
+/// filter is the one `from_env_lossy` builds from the same value, the
+/// default directive included when no directive is valid.
 fn journal_filter(
     builder: &tracing_subscriber::filter::Builder,
     directives: &str,
@@ -578,6 +631,85 @@ mod tests {
             "nothing may bypass the journal format: {}",
             String::from_utf8_lossy(&run.stderr)
         );
+    }
+
+    /// The child's log file, for the `--log-file` tests.
+    const LOG_FILE_VAR: &str = "BOOTROOT_LOGGING_TEST_LOG_FILE";
+
+    #[test]
+    fn a_log_file_takes_every_event_and_leaves_panics_on_standard_error() {
+        if in_child() {
+            let path = std::env::var_os(LOG_FILE_VAR).expect("log file path");
+            assert_eq!(
+                init_file(Path::new(&path)).expect("open log file"),
+                LogDestination::File
+            );
+            info!("file-info-event");
+            debug!("file-debug-event");
+            let joined = std::thread::Builder::new()
+                .name("file-panic".to_string())
+                .spawn(|| panic!("file panic"))
+                .expect("spawn panicking thread")
+                .join();
+            assert!(joined.is_err());
+            return;
+        }
+        let name = "a_log_file_takes_every_event_and_leaves_panics_on_standard_error";
+        for (rust_log, debug_expected) in [(None, false), (Some("debug"), true)] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let log = dir.path().join("agent.log");
+            let mut command = Command::new(std::env::current_exe().expect("current test binary"));
+            command
+                .args([
+                    "--exact",
+                    &format!("logging::tests::{name}"),
+                    "--nocapture",
+                    "--quiet",
+                ])
+                .env(CHILD_MARKER, "1")
+                .env(LOG_FILE_VAR, &log)
+                .env(JOURNAL_STREAM_VAR, "1:1")
+                .stdin(Stdio::null());
+            match rust_log {
+                Some(value) => command.env(RUST_LOG_VAR, value),
+                None => command.env_remove(RUST_LOG_VAR),
+            };
+            let Output {
+                status,
+                stdout,
+                stderr,
+            } = command.output().expect("run child test");
+            let stdout = String::from_utf8_lossy(&stdout);
+            let stderr = String::from_utf8_lossy(&stderr);
+            assert!(status.success(), "child failed: {stdout}\n{stderr}");
+            assert!(
+                stdout
+                    .lines()
+                    .any(|line| line.starts_with("test result: ok. 1 passed;")),
+                "child must run exactly {name}: {stdout}"
+            );
+            assert!(
+                stdout.lines().all(is_libtest_line),
+                "nothing but libtest on standard output: {stdout}"
+            );
+            assert!(
+                stderr.contains("thread 'file-panic'") && stderr.contains("file panic"),
+                "the default hook reports the panic: {stderr}"
+            );
+            let text = std::fs::read_to_string(&log).expect("read log file");
+            assert!(!text.contains("file panic"), "{text}");
+            assert!(!text.as_bytes().contains(&ESC), "ANSI codes: {text:?}");
+            let line = text
+                .lines()
+                .find(|line| line.contains("file-info-event"))
+                .unwrap_or_else(|| panic!("no info event: {text}"));
+            assert!(
+                line.starts_with(|c: char| c.is_ascii_digit()),
+                "a timestamp leads: {line:?}"
+            );
+            assert!(line.contains("INFO bootroot::logging::tests: file-info-event"));
+            assert_eq!(text.contains("file-debug-event"), debug_expected, "{text}");
+        }
     }
 
     #[test]

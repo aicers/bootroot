@@ -1023,6 +1023,60 @@ jobs:
           path: tmp/e2e/ci-registrar-redteam-${{ github.run_id }}
           if-no-files-found: warn
 
+  # Apple Silicon Macs run `bootroot-remote bootstrap` and `bootroot-agent`
+  # under launchd, and the Mac onboarding bundle builds both binaries for
+  # `aarch64-apple-darwin` at the commit it pins, so that target has to keep
+  # building and passing their tests. Every Docker-backed job stays on Linux:
+  # the hosted macOS runners have no Docker, and the registrar is Linux only.
+  #
+  # `CARGO_BUILD_TARGET` names the target for every cargo step below, so the
+  # build, clippy and the tests all share `target/aarch64-apple-darwin`
+  # rather than compiling the crate twice.
+  test-macos:
+    name: macOS Build & Test
+    needs: [check, changes]
+    if: ${{ !cancelled() && needs.check.result == 'success' && (needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') }}
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      CARGO_BUILD_TARGET: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: aarch64-apple-darwin
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build bootroot-agent and bootroot-remote
+        run: cargo build --bin bootroot-agent --bin bootroot-remote
+
+      # The linker's ad-hoc signature, which the onboarding bundle checks
+      # before it bundles the binaries.
+      - name: Verify Code Signatures
+        run: |
+          set -euo pipefail
+          for bin in bootroot-agent bootroot-remote; do
+            codesign --verify --strict --verbose=2 "target/aarch64-apple-darwin/debug/${bin}"
+          done
+
+      - name: Check Rust Lints (Clippy)
+        run: cargo clippy --all-targets -- -D warnings
+
+      # The library both binaries are built on, the binaries' own unit
+      # tests, and the integration tests that drive either binary or the
+      # library code they use without Docker.
+      - name: Run Tests
+        run: >-
+          cargo test --lib --bin bootroot-agent --bin bootroot-remote
+          --test agent_journal_output --test agent_log_file
+          --test bootroot_agent_hardening --test bootroot_remote
+          --test e2e_remote_happy_path --test openbao_client
+
   # `always()`, deliberately, and not `!cancelled()`: a cancelled run would
   # otherwise skip this job, and GitHub counts a skipped required check as a
   # pass. Running through cancellation lets the assertions below see the
@@ -1035,7 +1089,7 @@ jobs:
     name: CI Gate
     runs-on: ubuntu-latest
     permissions: {}
-    needs: [changes, markdown, check, test-core, test-docker-e2e-matrix, test-registrar-redteam-docs]
+    needs: [changes, markdown, check, test-core, test-macos, test-docker-e2e-matrix, test-registrar-redteam-docs]
     if: ${{ always() }}
     steps:
       # A filter that errored is a defect, not a tolerable outcome. The gated

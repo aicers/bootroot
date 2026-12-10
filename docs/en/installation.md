@@ -655,6 +655,29 @@ Services using mTLS must be able to read the CA bundle written to
 `trust.ca_bundle_path`. The simplest setup is running bootroot-agent and the
 service under the same user or group.
 
+### macOS (Apple Silicon)
+
+`bootroot-agent` and `bootroot-remote` also build for Apple Silicon Macs,
+target `aarch64-apple-darwin`, so that a Mac can be a remote service machine:
+it runs `bootroot-remote bootstrap`, then keeps `bootroot-agent` running as a
+launchd daemon (see
+[Operations > launchd operations (macOS)](operations.md#launchd-operations-macos)).
+
+```bash
+cargo build --release --target aarch64-apple-darwin \
+  --bin bootroot-agent --bin bootroot-remote
+```
+
+- Only these two binaries are built and tested for macOS, and only for
+  `aarch64-apple-darwin`; Intel Macs (`x86_64-apple-darwin`) are not a
+  target. The `bootroot` CLI, the HTTP-01 responder and the step-ca/OpenBao
+  stack stay on Linux.
+- The registrar endpoint is Linux only: on macOS it is not compiled in,
+  and `bootroot-agent` refuses a configuration that enables it.
+- The linker gives each binary an ad-hoc code signature;
+  `codesign --verify --strict <binary>` checks it. CI builds both binaries
+  on `macos-15` and runs that check.
+
 ### Smoke-testing against the compose stack
 
 bootroot-agent has no container image: it always runs as a host process, so
@@ -701,7 +724,8 @@ way across its scenarios.
 When a service is added on a machine different from where step-ca/OpenBao run,
 install `bootroot-remote` on that service machine.
 
-- Build/install: `cargo build --release --bin bootroot-remote`
+- Build/install: `cargo build --release --bin bootroot-remote` (for an
+  Apple Silicon Mac, see [macOS (Apple Silicon)](#macos-apple-silicon))
 - Runtime: `bootroot-remote bootstrap ...` (one-shot initial trust/bootstrap
   apply before the first agent run). The running `bootroot-agent` then pulls
   trust and secret_id rotations via its fast-poll loop.

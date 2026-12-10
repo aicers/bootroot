@@ -653,6 +653,30 @@ mTLS를 사용하는 서비스는 `trust.ca_bundle_path`에 저장되는 CA 번�
 수 있어야 합니다. 가장 단순한 구성은 bootroot-agent와 해당 서비스를
 같은 계정/그룹으로 실행하는 것입니다.
 
+### macOS (Apple Silicon) {#macos-apple-silicon}
+
+`bootroot-agent`와 `bootroot-remote`는 Apple Silicon Mac용
+(`aarch64-apple-darwin` 타깃)으로도 빌드됩니다. 따라서 Mac도 원격 서비스
+머신이 될 수 있습니다: `bootroot-remote bootstrap`을 실행한 뒤
+`bootroot-agent`를 launchd 데몬으로 계속 실행합니다
+([운영 > launchd 운영 절차(macOS)](operations.md#launchd-operations-macos)
+참고).
+
+```bash
+cargo build --release --target aarch64-apple-darwin \
+  --bin bootroot-agent --bin bootroot-remote
+```
+
+- macOS용으로 빌드하고 테스트하는 것은 이 두 바이너리뿐이며, 타깃도
+  `aarch64-apple-darwin` 하나뿐입니다. Intel Mac(`x86_64-apple-darwin`)은
+  대상이 아닙니다. `bootroot` CLI, HTTP-01 리스폰더, step-ca/OpenBao 스택은
+  Linux에 남습니다.
+- registrar 엔드포인트는 Linux 전용입니다: macOS에서는 컴파일되지 않으며,
+  이를 켜는 설정은 `bootroot-agent`가 거부합니다.
+- 링커가 각 바이너리에 ad-hoc 코드 서명을 붙이며,
+  `codesign --verify --strict <binary>`로 확인합니다. CI는 `macos-15`에서
+  두 바이너리를 빌드하고 이 확인을 실행합니다.
+
 ### compose 스택 대상 스모크 테스트
 
 bootroot-agent에는 컨테이너 이미지가 없습니다. 항상 호스트 프로세스로
@@ -699,7 +723,8 @@ compose 스택에 접속)을 위한 설정이며, 위에서 준비한 번들과 
 서비스가 step-ca/OpenBao가 동작하는 머신이 아닌 다른 머신에 추가될 때는
 해당 서비스 머신에 `bootroot-remote`를 설치해야 합니다.
 
-- 설치: `cargo build --release --bin bootroot-remote`
+- 설치: `cargo build --release --bin bootroot-remote`(Apple Silicon Mac은
+  [macOS (Apple Silicon)](#macos-apple-silicon) 참고)
 - 실행: `bootroot-remote bootstrap ...`(첫 agent 실행 전 초기 trust/bootstrap
   반영). 이후 실행 중인 `bootroot-agent`가 fast-poll 루프로 trust와 secret_id
   회전을 가져옵니다. `bootroot-remote apply-secret-id ...`는 호스트의

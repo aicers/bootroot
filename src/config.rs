@@ -1820,6 +1820,7 @@ key = "certs/edge-proxy-a.key"
             eab_hmac: None,
             eab_file: None,
             oneshot: false,
+            log_file: None,
         };
 
         settings.merge_with_args(&args);

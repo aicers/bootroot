@@ -47,6 +47,11 @@ pub struct Args {
     /// Run once and exit (disable daemon loop)
     #[arg(long)]
     pub oneshot: bool,
+
+    /// Write the log to this file instead of standard output/error,
+    /// appending to it and rotating it past 10 MiB (five old files kept)
+    #[arg(long = "log-file", value_name = "PATH")]
+    pub log_file: Option<PathBuf>,
 }
 
 #[cfg(test)]

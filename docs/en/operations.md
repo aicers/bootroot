@@ -3076,6 +3076,31 @@ consume the whole retained window well inside that target — the file
 count is what bounds the disk, and the day count is what to compare the
 result against when deciding whether to raise it.
 
+## launchd operations (macOS)
+
+On an Apple Silicon Mac (see
+[Installation > macOS (Apple Silicon)](installation.md#macos-apple-silicon)),
+`bootroot-agent` runs as a launchd daemon instead of a systemd unit. It
+depends on nothing systemd provides — no journal stream, no notify socket —
+and handles signals as it does on Linux: `SIGTERM`, which
+`launchctl bootout` sends, stops it, and `SIGHUP` reloads its configuration.
+
+- Register each service with `bootroot-remote bootstrap`, as on any remote
+  service machine, then keep one `bootroot-agent` per service running under
+  launchd with the run command `bootroot service add` prints.
+- Use the `none` post-renew hook (no `--reload-style`): the consumer rereads
+  its certificate when the file changes, and no macOS hook preset exists.
+- Pass `--log-file <path>` (for example
+  `/private/var/log/<namespace>/<label>.log`). launchd keeps a daemon's
+  standard output and error open for its whole lifetime, so a log rotated
+  from outside, by newsyslog for example, keeps being written to the renamed
+  file. With `--log-file`, the agent appends its log to `<path>` and rotates
+  the file itself past 10 MiB, keeping `<path>.1` to `<path>.5` (see
+  [CLI > bootroot-agent](cli.md#log-output)). The plist's standard
+  output/error files then hold only what is written before logging is set
+  up, and panics.
+- The registrar endpoint is Linux only and cannot be enabled on macOS.
+
 ## Rotation scheduling
 
 Run `bootroot rotate ...` on a schedule (cron/systemd timer). Keep secrets out
