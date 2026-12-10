@@ -12,6 +12,9 @@ flows, local preflight steps, and failure check criteria.
 PR-critical CI (`.github/workflows/ci.yml`) runs:
 
 - `test-core`: unit/integration smoke path
+- `test-macos`: builds `bootroot-agent` and `bootroot-remote` for
+  `aarch64-apple-darwin` on `macos-15`, checks their code signatures, and runs
+  clippy and the tests of the library and the two binaries there
 - `test-docker-e2e-matrix`: Docker E2E test set for end-to-end flow +
   rotation/recovery (14 scenarios run in parallel via matrix strategy)
 - `test-registrar-redteam-docs`: the focused registrar credential-boundary

@@ -18,7 +18,7 @@ use tracing_subscriber::fmt::MakeWriter;
 
 /// The size past which the file is rotated before the next event:
 /// 10 MiB.
-pub(super) const MAX_BYTES: u64 = 10 * 1024 * 1024;
+const MAX_BYTES: u64 = 10 * 1024 * 1024;
 /// How many rotated files, `<path>.1` to `<path>.<n>`, are kept.
 const KEPT_ROTATIONS: u32 = 5;
 /// The mode of a log file the agent creates.

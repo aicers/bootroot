@@ -12,6 +12,9 @@
 PR 필수 CI(`.github/workflows/ci.yml`)는 다음을 실행합니다.
 
 - `test-core`: 단위/통합 스모크 경로
+- `test-macos`: `macos-15`에서 `bootroot-agent`와 `bootroot-remote`를
+  `aarch64-apple-darwin`용으로 빌드하고 코드 서명을 확인한 뒤, clippy와
+  라이브러리 및 두 바이너리의 테스트를 실행
 - `test-docker-e2e-matrix`: 전체 흐름 + 회전/복구 Docker E2E 조합 검증
   (14개 시나리오가 matrix 전략으로 병렬 실행)
 - `test-registrar-redteam-docs`: 문서 전용 pull request를 위한 집중 registrar
