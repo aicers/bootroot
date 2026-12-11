@@ -739,10 +739,16 @@ Where the crate handles key material or secrets:
     `db_provision_integration` targets with `-- --include-ignored`, the
     deploy compose no-build smoke, and an `infra install` / `init` /
     `service add` / `verify` smoke run.
+  - `macOS Build & Test` (`test-macos`): on `macos-15`, for
+    `aarch64-apple-darwin`, builds `bootroot-agent` and `bootroot-remote`,
+    runs `codesign --verify --strict` on both, runs
+    `cargo clippy --all-targets -- -D warnings`, and the library's tests,
+    the two binaries' unit tests and the integration targets that drive
+    them without Docker.
   - `Docker E2E (<arm>)` (`test-docker-e2e-matrix`): nineteen arms on
     `ubuntu-26.04`, one `scripts/impl/run-*.sh` scenario each.
   - `Registrar Redteam (docs-only)`: the `registrar-redteam` arm alone,
-    run only for a documentation-only change, which skips the two jobs
+    run only for a documentation-only change, which skips the three jobs
     above.
   - `CI Gate` (`gate`): passes only when `Change Filter` succeeded and
     every other job passed or was skipped.

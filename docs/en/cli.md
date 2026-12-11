@@ -3990,3 +3990,65 @@ Output safety semantics:
 
 - text output redacts per-item error details
 - JSON output is machine-readable and should be treated as sensitive artifact
+
+## bootroot-agent (renewal daemon)
+
+`bootroot-agent` issues and renews the certificates of the services in its
+`agent.toml`, runs their post-renew hooks, and keeps its own `secret_id`,
+EAB and trust current through its fast-poll loop. It runs as a host daemon:
+a systemd unit on Linux, a launchd daemon on macOS (see
+[Operations](operations.md#launchd-operations-macos)). `SIGHUP` reloads the
+configuration; `SIGTERM` stops it.
+
+Key inputs:
+
+- `--config <path>` (`-c`): the agent configuration (default `agent.toml`)
+- `--eab-file <path>`: the provisioned `eab.json`; required for EAB rotation
+  to apply
+- `--eab-kid`, `--eab-hmac`: EAB pinned on the command line, overriding
+  `--eab-file` and `agent.toml`
+- `--email`, `--ca-url`, `--http-responder-url`, `--http-responder-hmac`:
+  overrides of the matching `agent.toml` values (the last two also read
+  `BOOTROOT_HTTP_RESPONDER_URL` and `BOOTROOT_HTTP_RESPONDER_HMAC`)
+- `--oneshot`: issue once and exit instead of running the daemon loop
+- `--log-file <path>`: write the log to `<path>` instead of standard
+  output/error (see below)
+
+### Log output
+
+The level is INFO unless `RUST_LOG` says otherwise. Without `--log-file`,
+the log goes to standard output: under systemd, as one journal entry per
+event at the event's own priority; elsewhere, as plain lines with a
+timestamp, coloured only on a terminal.
+
+With `--log-file <path>`, every log event goes to `<path>` instead, on every
+platform and even under systemd:
+
+- Each event is written as plain text with a timestamp and without colour
+  codes, at the same level as without the option.
+- The file is opened for append and never truncated, so a restart continues
+  it. A file the agent creates gets mode `0640`; an existing file keeps its
+  mode and owner.
+- When the file cannot be opened at start (a missing parent directory, a
+  permission), the agent exits with a non-zero status before doing anything
+  else, and says why on standard error.
+- Rotation: once the file is larger than 10 MiB (10,485,760 bytes), the
+  agent rotates it before writing the next event. It deletes `<path>.5`,
+  renames `<path>.4` to `<path>.5`, and so on down to `<path>.1` to
+  `<path>.2`, renames `<path>` to `<path>.1`, and opens a new `<path>` (mode
+  `0640`). Missing files are skipped. A file already larger than 10 MiB at
+  start is rotated before the first event. An event is never split across
+  two files, and at most six files exist: `<path>` and `<path>.1` to
+  `<path>.5`, `<path>.5` being the oldest.
+- If a rotation step fails, the agent keeps writing to the file it has open,
+  reports the failure once on standard error, and tries again at the next
+  event past the limit. It does not exit. The retry resumes at the step that
+  failed, so no step that succeeded is repeated and no further file is
+  deleted: if `<path>` was already renamed to `<path>.1` but the new `<path>`
+  cannot be opened, events keep going to `<path>.1` until it can.
+- Standard error still receives a panic report, and anything written before
+  logging is set up, such as a refused command line.
+
+The option is meant for a supervisor that holds the daemon's standard output
+and error open for its whole lifetime, as launchd does: a log rotated from
+outside would keep being written to the renamed file.

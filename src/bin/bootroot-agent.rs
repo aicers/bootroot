@@ -22,20 +22,33 @@ const USAGE_ERROR_EXIT: u8 = 2;
 #[tokio::main]
 async fn main() -> ExitCode {
     bootroot::tls::install_crypto_provider();
-    // Before anything that can fail, so that under the journal every
+    // The command line is parsed first, since `--log-file` decides where
+    // the log goes; parsing logs nothing. Logging is then set up before
+    // anything else that can fail, so that under the journal every
     // start-up error is an entry at its own priority rather than plain
     // text the journal would store at priority 6.
-    let destination = logging::init(std::env::var_os(logging::JOURNAL_STREAM_VAR).as_deref());
-
+    let journal_stream = std::env::var_os(logging::JOURNAL_STREAM_VAR);
     let args = match Args::try_parse() {
         Ok(args) => args,
-        Err(err) => return refuse_args(&err, destination),
+        Err(err) => return refuse_args(&err, logging::init(journal_stream.as_deref())),
     };
-    match run(args).await {
+    let destination = match args.log_file.as_deref() {
+        Some(path) => match logging::init_file(path) {
+            Ok(destination) => destination,
+            Err(err) => {
+                // No log exists yet to carry this, so it goes where the
+                // supervisor keeps output from before logging is set up.
+                eprintln!("Error: {err:#}");
+                return ExitCode::FAILURE;
+            }
+        },
+        None => logging::init(journal_stream.as_deref()),
+    };
+    match run(args, destination).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             match destination {
-                LogDestination::Journal => error!("{err:#}"),
+                LogDestination::Journal | LogDestination::File => error!("{err:#}"),
                 // What the standard library prints for an error `main`
                 // returns.
                 LogDestination::Other => eprintln!("Error: {err:?}"),
@@ -61,11 +74,13 @@ fn refuse_args(err: &clap::Error, destination: LogDestination) -> ExitCode {
                 ExitCode::from(USAGE_ERROR_EXIT)
             }
         },
-        LogDestination::Other => err.exit(),
+        // `refuse_args` runs before `--log-file` is known, so a refused
+        // command line never reaches a log file.
+        LogDestination::Other | LogDestination::File => err.exit(),
     }
 }
 
-async fn run(args: Args) -> anyhow::Result<()> {
+async fn run(args: Args, destination: LogDestination) -> anyhow::Result<()> {
     info!("Starting Bootroot Agent (Rust)");
 
     if args.oneshot {
@@ -87,7 +102,14 @@ async fn run(args: Args) -> anyhow::Result<()> {
             Err(err) => {
                 error!("Failed to issue certificate: {err:?}");
                 for message in messages {
-                    eprintln!("{message}");
+                    match destination {
+                        // With `--log-file` nothing goes to standard
+                        // error, so the diagnostic joins the log.
+                        LogDestination::File => error!("{message}"),
+                        LogDestination::Journal | LogDestination::Other => {
+                            eprintln!("{message}");
+                        }
+                    }
                 }
                 std::process::exit(1);
             }

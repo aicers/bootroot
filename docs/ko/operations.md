@@ -2904,6 +2904,31 @@ intent에는 30일 조회 창을 쓰지만, 로테이션 경계를 넘어선 out
 구간 전체를 소진할 수 있습니다. 디스크를 제한하는 것은 파일 개수이고,
 일수는 상한을 올릴지 판단할 때 결과와 비교할 기준입니다.
 
+## launchd 운영 절차(macOS) {#launchd-operations-macos}
+
+Apple Silicon Mac([설치 > macOS (Apple Silicon)](installation.md#macos-apple-silicon)
+참고)에서는 `bootroot-agent`가 systemd 유닛 대신 launchd 데몬으로
+실행됩니다. 에이전트는 systemd가 제공하는 어떤 것(저널 스트림, notify
+소켓)에도 의존하지 않으며, 시그널도 Linux에서와 같이 처리합니다:
+`launchctl bootout`이 보내는 `SIGTERM`은 에이전트를 멈추고, `SIGHUP`은
+설정을 다시 읽게 합니다.
+
+- 다른 원격 서비스 머신과 마찬가지로 각 서비스를 `bootroot-remote
+  bootstrap`으로 등록한 뒤, `bootroot service add`가 출력한 실행 명령으로
+  서비스마다 `bootroot-agent` 하나를 launchd 아래에서 계속 실행합니다.
+- post-renew 훅은 `none`(`--reload-style` 없음)을 사용합니다: 소비
+  서비스가 파일이 바뀌면 인증서를 다시 읽으며, macOS용 훅 프리셋은
+  없습니다.
+- `--log-file <path>`(예: `/private/var/log/<namespace>/<label>.log`)를
+  전달합니다. launchd는 데몬의 표준 출력과 오류를 데몬이 살아 있는 내내
+  열어 두므로, newsyslog 같은 바깥 도구로 회전한 로그는 이름이 바뀐 파일에
+  계속 기록됩니다. `--log-file`을 주면 에이전트가 로그를 `<path>`에 덧붙여
+  쓰고, 10 MiB를 넘으면 직접 회전하여 `<path>.1`부터 `<path>.5`까지
+  보관합니다([CLI > bootroot-agent](cli.md#log-output) 참고). 그러면 plist의
+  표준 출력/오류 파일에는 로깅이 설정되기 전에 출력된 내용과 패닉만
+  남습니다.
+- registrar 엔드포인트는 Linux 전용이며 macOS에서는 켤 수 없습니다.
+
 ## 회전 스케줄링
 
 `bootroot rotate ...`는 크론/systemd 타이머로 주기 실행합니다. 토큰 등
