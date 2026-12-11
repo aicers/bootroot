@@ -357,6 +357,7 @@ fn openbao_route(
 /// bootstrap flow needs.  Returns the port on `127.0.0.1`.  The trust KV
 /// response is echoed back to bootstrap verbatim, which then persists it to
 /// `agent.toml`.
+#[allow(clippy::too_many_lines)] // one mock server: TLS setup plus every route it answers
 async fn start_openbao_tls_mock(server: SignedCert, trust: TrustKvResponse) -> u16 {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let cert = CertificateDer::from(server.cert_der);
@@ -366,10 +367,15 @@ async fn start_openbao_tls_mock(server: SignedCert, trust: TrustKvResponse) -> u
     // Send the CA cert as part of the chain so SHA-256 pin verification on
     // the client side can match the pinned CA fingerprint against the
     // intermediate list.
-    let config = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(vec![cert, issuer], key)
-        .expect("OpenBao TLS config");
+    let config = rustls::ServerConfig::builder_with_provider(Arc::clone(
+        rustls::crypto::CryptoProvider::get_default()
+            .expect("the process-default CryptoProvider is installed"),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("the process-default provider supports the default protocol versions")
+    .with_no_client_auth()
+    .with_single_cert(vec![cert, issuer], key)
+    .expect("OpenBao TLS config");
 
     let acceptor = TlsAcceptor::from(Arc::new(config));
     let listener = TokioTcpListener::bind("127.0.0.1:0")
@@ -577,9 +583,14 @@ fn build_probe_client(root_pem: &str, admin_port: u16) -> reqwest::Client {
     for cert in certs {
         root_store.add(cert).expect("add root cert");
     }
-    let tls_config = rustls::ClientConfig::builder()
-        .with_root_certificates(root_store)
-        .with_no_client_auth();
+    let tls_config = rustls::ClientConfig::builder_with_provider(Arc::clone(
+        rustls::crypto::CryptoProvider::get_default()
+            .expect("the process-default CryptoProvider is installed"),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("the process-default provider supports the default protocol versions")
+    .with_root_certificates(root_store)
+    .with_no_client_auth();
     reqwest::Client::builder()
         .use_preconfigured_tls(tls_config)
         .resolve(

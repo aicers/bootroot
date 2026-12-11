@@ -942,10 +942,16 @@ impl TlsAcmeProxy {
         let key = rustls_pemfile::private_key(&mut reader)
             .expect("TLS proxy key parses")
             .expect("TLS proxy key exists");
-        let config = rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(vec![leaf, root], key)
-            .expect("TLS proxy configuration");
+        crate::tls::install_crypto_provider();
+        let config = rustls::ServerConfig::builder_with_provider(Arc::clone(
+            rustls::crypto::CryptoProvider::get_default()
+                .expect("the process-default CryptoProvider is installed"),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("the process-default provider supports the default protocol versions")
+        .with_no_client_auth()
+        .with_single_cert(vec![leaf, root], key)
+        .expect("TLS proxy configuration");
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("TLS proxy binds a local port");

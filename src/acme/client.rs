@@ -1380,15 +1380,20 @@ mod tests {
             let cert_pem = cert.pem();
             let key_der = signing_key.serialize_der();
 
-            let config = rustls::ServerConfig::builder()
-                .with_no_client_auth()
-                .with_single_cert(
-                    vec![rustls::pki_types::CertificateDer::from(cert_der.clone())],
-                    rustls::pki_types::PrivateKeyDer::from(
-                        rustls::pki_types::PrivatePkcs8KeyDer::from(key_der),
-                    ),
-                )
-                .context("build tls config")?;
+            let config = rustls::ServerConfig::builder_with_provider(Arc::clone(
+                rustls::crypto::CryptoProvider::get_default()
+                    .expect("the process-default CryptoProvider is installed"),
+            ))
+            .with_safe_default_protocol_versions()
+            .expect("the process-default provider supports the default protocol versions")
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![rustls::pki_types::CertificateDer::from(cert_der.clone())],
+                rustls::pki_types::PrivateKeyDer::from(
+                    rustls::pki_types::PrivatePkcs8KeyDer::from(key_der),
+                ),
+            )
+            .context("build tls config")?;
 
             let listener = TcpListener::bind("127.0.0.1:0").await.context("bind tcp")?;
             let addr = listener.local_addr().context("local addr")?;

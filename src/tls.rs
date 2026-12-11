@@ -1350,16 +1350,21 @@ mod tests {
             .expect("leaf parameters")
             .signed_by(&leaf_key, &issuer)
             .expect("leaf certificate");
-        let server = rustls::ServerConfig::builder_with_protocol_versions(versions)
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![
-                    CertificateDer::from(leaf.der().to_vec()),
-                    CertificateDer::from(ca.der().to_vec()),
-                ],
-                rustls::pki_types::PrivatePkcs8KeyDer::from(leaf_key.serialize_der()).into(),
-            )
-            .expect("server config");
+        let server = rustls::ServerConfig::builder_with_provider(Arc::clone(
+            rustls::crypto::CryptoProvider::get_default()
+                .expect("the process-default CryptoProvider is installed"),
+        ))
+        .with_protocol_versions(versions)
+        .expect("the process-default provider supports these protocol versions")
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![
+                CertificateDer::from(leaf.der().to_vec()),
+                CertificateDer::from(ca.der().to_vec()),
+            ],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(leaf_key.serialize_der()).into(),
+        )
+        .expect("server config");
         (ca.pem(), server)
     }
 

@@ -432,13 +432,16 @@ fn assemble_server_config(
     // Never `.allow_unauthenticated()`: a connection presenting no
     // client certificate must fail the handshake, not arrive with no
     // identity for a later check to guess at.
-    let client_verifier = WebPkiClientVerifier::builder(Arc::new(roots))
-        .build()
-        .map_err(|err| EndpointTlsError::ClientVerifier {
-            setting: CA_BUNDLE_SETTING,
-            path: bundle_path.to_path_buf(),
-            detail: err.to_string(),
-        })?;
+    let client_verifier = WebPkiClientVerifier::builder_with_provider(
+        Arc::new(roots),
+        Arc::new(tls::default_profile_provider()),
+    )
+    .build()
+    .map_err(|err| EndpointTlsError::ClientVerifier {
+        setting: CA_BUNDLE_SETTING,
+        path: bundle_path.to_path_buf(),
+        detail: err.to_string(),
+    })?;
 
     let resolver = Arc::new(EndpointCertResolver::new(certified_key));
     let config = ServerConfig::builder_with_provider(Arc::new(tls::default_profile_provider()))

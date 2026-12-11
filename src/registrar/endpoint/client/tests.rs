@@ -422,13 +422,25 @@ impl Deployment {
         roots
             .add(CertificateDer::from(self.pki.ca.der().to_vec()))
             .expect("the deployment CA is a usable anchor");
-        let verifier = WebPkiClientVerifier::builder(Arc::new(roots))
-            .build()
-            .expect("a client verifier over the deployment CA");
-        let config = ServerConfig::builder()
-            .with_client_cert_verifier(verifier)
-            .with_single_cert(chain, key_der(&key))
-            .expect("the double's own server material");
+        crate::tls::install_crypto_provider();
+        let verifier = WebPkiClientVerifier::builder_with_provider(
+            Arc::new(roots),
+            Arc::clone(
+                rustls::crypto::CryptoProvider::get_default()
+                    .expect("the process-default CryptoProvider is installed"),
+            ),
+        )
+        .build()
+        .expect("a client verifier over the deployment CA");
+        let config = ServerConfig::builder_with_provider(Arc::clone(
+            rustls::crypto::CryptoProvider::get_default()
+                .expect("the process-default CryptoProvider is installed"),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("the process-default provider supports the default protocol versions")
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(chain, key_der(&key))
+        .expect("the double's own server material");
         TlsAcceptor::from(Arc::new(config))
     }
 
