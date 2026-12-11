@@ -4,6 +4,22 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.0](https://github.com/aicers/bootroot/compare/0.9.0...0.10.0) - 2026-12-11
+
+### Added
+
+- feat: build bootroot-agent and bootroot-remote for macOS and add --log-file with self-rotation ([#1251](https://github.com/aicers/bootroot/pull/1251))
+
+### Fixed
+
+- fix(deps): update serde_json for RUSTSEC-2026-0649 and RUSTSEC-2026-0650 ([#1249](https://github.com/aicers/bootroot/pull/1249))
+- fix: report classified TLS failures from every oneshot profile ([#1245](https://github.com/aicers/bootroot/pull/1245))
+
+### Other
+
+- chore(deps): update Cargo.lock ([#1253](https://github.com/aicers/bootroot/pull/1253))
+- chore: update shared instruction blocks to 0.7.0 ([#1247](https://github.com/aicers/bootroot/pull/1247))
+
 ## [0.9.0](https://github.com/aicers/bootroot/compare/0.8.4...0.9.0) - 2026-12-06
 
 ### Added
