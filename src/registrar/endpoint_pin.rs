@@ -1079,10 +1079,16 @@ mod tests {
         chain: Vec<CertificateDer<'static>>,
         key: PrivateKeyDer<'static>,
     ) -> Result<(), rustls::Error> {
-        let server_config = rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(chain, key)
-            .expect("server config");
+        tls::install_crypto_provider();
+        let server_config = rustls::ServerConfig::builder_with_provider(Arc::clone(
+            rustls::crypto::CryptoProvider::get_default()
+                .expect("the process-default CryptoProvider is installed"),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("the process-default provider supports the default protocol versions")
+        .with_no_client_auth()
+        .with_single_cert(chain, key)
+        .expect("server config");
         handshake_with_server(client_config, server_config)
     }
 
@@ -1870,13 +1876,24 @@ mod tests {
             let (leaf, key) = issue_leaf_and_key(server_ca, &endpoint_name());
             let mut roots = rustls::RootCertStore::empty();
             roots.add(ca_der(client_ca)).expect("client anchor");
-            let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(roots))
-                .build()
-                .expect("client verifier");
-            let config = rustls::ServerConfig::builder()
-                .with_client_cert_verifier(verifier)
-                .with_single_cert(vec![leaf.clone(), ca_der(server_ca)], key)
-                .expect("server config");
+            let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+                Arc::new(roots),
+                Arc::clone(
+                    rustls::crypto::CryptoProvider::get_default()
+                        .expect("the process-default CryptoProvider is installed"),
+                ),
+            )
+            .build()
+            .expect("client verifier");
+            let config = rustls::ServerConfig::builder_with_provider(Arc::clone(
+                rustls::crypto::CryptoProvider::get_default()
+                    .expect("the process-default CryptoProvider is installed"),
+            ))
+            .with_safe_default_protocol_versions()
+            .expect("the process-default provider supports the default protocol versions")
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(vec![leaf.clone(), ca_der(server_ca)], key)
+            .expect("server config");
             let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
             let dir = tempdir().expect("temp dir");
             let socket_path = dir.path().join("registrar.sock");

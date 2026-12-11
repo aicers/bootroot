@@ -706,9 +706,14 @@ fn build_probe_client(root_pem: &str, admin_port: u16) -> reqwest::Client {
     for cert in certs {
         root_store.add(cert).expect("add root cert");
     }
-    let tls_config = rustls::ClientConfig::builder()
-        .with_root_certificates(root_store)
-        .with_no_client_auth();
+    let tls_config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::clone(
+        rustls::crypto::CryptoProvider::get_default()
+            .expect("the process-default CryptoProvider is installed"),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("the process-default provider supports the default protocol versions")
+    .with_root_certificates(root_store)
+    .with_no_client_auth();
     reqwest::Client::builder()
         .use_preconfigured_tls(tls_config)
         .resolve(

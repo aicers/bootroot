@@ -1070,10 +1070,15 @@ async fn start_openbao_tls_mock(server_cert: TlsServerCert) -> u16 {
     let cert = CertificateDer::from(server_cert.cert_der);
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(server_cert.key_der));
 
-    let config = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(vec![cert], key)
-        .expect("server TLS config");
+    let config = rustls::ServerConfig::builder_with_provider(Arc::clone(
+        rustls::crypto::CryptoProvider::get_default()
+            .expect("the process-default CryptoProvider is installed"),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("the process-default provider supports the default protocol versions")
+    .with_no_client_auth()
+    .with_single_cert(vec![cert], key)
+    .expect("server TLS config");
 
     let acceptor = TlsAcceptor::from(Arc::new(config));
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");

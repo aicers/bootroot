@@ -1821,13 +1821,18 @@ async fn serve_https_signed_by(generation: &Generation) -> (u16, tokio::task::Jo
         .signed_by(&key, &issuer)
         .expect("signed leaf");
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let config = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![cert.der().clone()],
-            rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into()),
-        )
-        .expect("server TLS config");
+    let config = rustls::ServerConfig::builder_with_provider(Arc::clone(
+        rustls::crypto::CryptoProvider::get_default()
+            .expect("the process-default CryptoProvider is installed"),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("the process-default provider supports the default protocol versions")
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![cert.der().clone()],
+        rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into()),
+    )
+    .expect("server TLS config");
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
