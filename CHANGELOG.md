@@ -4,6 +4,16 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.1](https://github.com/aicers/bootroot/compare/0.10.0...0.10.1) - 2026-12-11
+
+### Fixed
+
+- fix: default the deploy HTTP-01 responder image to 0.10.1 ([#1255](https://github.com/aicers/bootroot/pull/1255))
+
+### Other
+
+- chore(deps): update Cargo.lock and adapt to rustls 0.23.49 ([#1258](https://github.com/aicers/bootroot/pull/1258))
+
 ## [0.10.0](https://github.com/aicers/bootroot/compare/0.9.0...0.10.0) - 2026-12-11
 
 ### Added
