@@ -1200,11 +1200,13 @@ scripts/preflight/run-all.sh
   구현체 이름이 아니라 옵션 지원 여부를 확인하며 찾은 실행 파일 경로를
   함께 알립니다. 해결 방법은 해당 옵션을 지원하는 `openssl`이 있는
   디렉터리를 `PATH` 앞에 두는 것입니다. `-ext`를 실제로 호출하는
-  스크립트는 하나뿐이지만 `openssl`을 검사하는 여섯 스크립트가 모두 이
+  스크립트는 하나뿐이지만 `openssl`을 검사하는 스크립트가 모두 이
   검사를 수행합니다. 매트릭스의 모든 단계가 같은 호스트에서 실행되기
   때문입니다. 하니스가 OpenBao의 TLS 리스너와 리스폰더 admin API에 호스트의
   `openssl`과 `curl`로 접속하므로, 이 도구들도 X25519MLKEM768을 제시해야
-  합니다(OpenSSL 3.5 이상). registrar 하니스는 호스트의 `python3` `ssl`
+  합니다(OpenSSL 3.5 이상).
+  호스트 `openssl`은 ML-DSA-87도 지원해야 합니다(OpenSSL 3.5 이상).
+  registrar 하니스는 호스트의 `python3` `ssl`
   모듈로 registrar 엔드포인트에 접속하므로, 이 모듈도 같은 그룹을 제시해야
   합니다(OpenSSL 3.5 이상).
 

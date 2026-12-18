@@ -67,7 +67,25 @@ fail() {
   exit 1
 }
 
+ensure_openssl() {
+  local openssl_bin x509_help
+  openssl_bin="$(command -v openssl 2>/dev/null || true)"
+  [ -n "$openssl_bin" ] || fail "openssl is required"
+  # `x509 -help` exits non-zero on some builds (LibreSSL 3.3.6 does), so
+  # capture the text and let the match alone decide.  A here-string, not
+  # a pipe: `grep -q` exits on the first match, and under `pipefail` the
+  # writer's SIGPIPE would then fail the very check that just passed.
+  x509_help="$(openssl x509 -help 2>&1 || true)"
+  grep -qE '^[[:space:]]*-ext([[:space:]]|$)' <<<"$x509_help" || fail \
+    "openssl at ${openssl_bin} does not support 'x509 -ext', which this harness needs to read a certificate's subjectAltName; put a directory holding an openssl that supports it first on PATH"
+  local signature_algorithms
+  signature_algorithms="$(openssl list -signature-algorithms 2>&1 || true)"
+  grep -q 'ML-DSA-87' <<<"$signature_algorithms" || fail \
+    "openssl at ${openssl_bin} does not support ML-DSA-87 (OpenSSL 3.5 or later); put a directory holding an openssl that supports it first on PATH"
+}
+
 ensure_compose() {
+  ensure_openssl
   if docker compose version >/dev/null 2>&1; then
     return 0
   fi
@@ -298,7 +316,7 @@ PY
   local dns_name="${instance_id}.${SERVICE_NAME}.${hostname}.${domain}"
   local sign_dir
   sign_dir="$(mktemp -d)"
-  openssl genrsa -out "$sign_dir/leaf.key" 2048 >/dev/null 2>&1
+  openssl genpkey -algorithm ML-DSA-87 -out "$sign_dir/leaf.key" >/dev/null 2>&1
   cat >"$sign_dir/openssl.cnf" <<CNF
 [req]
 distinguished_name=dn

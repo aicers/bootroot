@@ -250,11 +250,8 @@ impl CaGeneration {
         ) else {
             return false;
         };
-        leaf.verify_signature(Some(intermediate.public_key()))
-            .is_ok()
-            && intermediate
-                .verify_signature(Some(root.public_key()))
-                .is_ok()
+        bootroot::cert_chain::check_cert_signature(&leaf, intermediate.public_key()).is_ok()
+            && bootroot::cert_chain::check_cert_signature(&intermediate, root.public_key()).is_ok()
     }
 }
 

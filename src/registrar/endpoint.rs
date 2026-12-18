@@ -133,10 +133,10 @@ use crate::config::Settings;
 use crate::registrar_renewal::RegistrarCertRenewalState;
 
 /// Largest declared request payload the endpoint will read.
-pub(crate) const MAX_FRAME_PAYLOAD_BYTES: usize = 65_536;
+pub(crate) const MAX_FRAME_PAYLOAD_BYTES: usize = 262_144;
 
 /// Largest handler response the endpoint will write.
-pub(crate) const MAX_RESPONSE_PAYLOAD_BYTES: usize = 65_536;
+pub(crate) const MAX_RESPONSE_PAYLOAD_BYTES: usize = 262_144;
 
 /// Cumulative deadline from acceptance through a completed TLS
 /// handshake.

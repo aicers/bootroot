@@ -951,7 +951,7 @@ pub(super) fn cert_signed_by(child: &[u8], issuer: &[u8]) -> Result<bool> {
     let (_, issuer) = x509_parser::parse_x509_certificate(issuer)
         .map_err(|err| anyhow::anyhow!("certificate does not parse: {err:?}"))?;
     Ok(child.issuer() == issuer.subject()
-        && child.verify_signature(Some(issuer.public_key())).is_ok())
+        && bootroot::cert_chain::check_cert_signature(&child, issuer.public_key()).is_ok())
 }
 
 /// The DER `SubjectPublicKeyInfo` of a certificate.

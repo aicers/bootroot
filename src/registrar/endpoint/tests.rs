@@ -108,7 +108,8 @@ const OTHER_PID: u32 = 424_242;
 const OTHER_UID: u32 = 999_001;
 /// The duplex buffer, comfortably larger than any frame these tests
 /// write, so a write never blocks on a reader that has not run yet.
-const DUPLEX_CAPACITY: usize = 256 * 1024;
+// Holds a maximum request plus its header before the server starts reading.
+const DUPLEX_CAPACITY: usize = 2 * MAX_FRAME_PAYLOAD_BYTES;
 /// A component the fixture does not declare, so both verbs refuse it at
 /// their first stage and reach `OpenBao` not at all.
 const UNCONFIGURED_COMPONENT: &str = "no-such-component";
@@ -5084,4 +5085,14 @@ fn directory_entries(dir: &std::path::Path) -> Vec<String> {
         .collect();
     names.sort_unstable();
     names
+}
+
+#[tokio::test]
+async fn rotation_mint_with_four_ml_dsa_cas_passes_endpoint_write_path() {
+    let payload = super::test_support::ml_dsa_rotation_mint();
+    let handler = EchoHandler {
+        response: payload.clone(),
+    };
+    let observed = drive(&handler, &frame_of(b"mint", b"{}")).await;
+    assert_eq!(decode_response(&observed), payload);
 }

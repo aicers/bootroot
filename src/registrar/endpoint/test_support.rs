@@ -443,3 +443,55 @@ impl Pki {
         self.client_config(Some(self.registrar_client_material()))
     }
 }
+
+/// A rotation mint carrying old/new ML-DSA roots and intermediates twice.
+pub(super) fn ml_dsa_rotation_mint() -> Vec<u8> {
+    use base64::Engine as _;
+    let mut bundle = String::new();
+    for generation in ["old", "new"] {
+        let root_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_87).unwrap();
+        let mut root_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        root_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        root_params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, format!("{generation} root"));
+        let root = root_params.self_signed(&root_key).unwrap();
+        let issuer = rcgen::Issuer::new(root_params, root_key);
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_87).unwrap();
+        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        params.distinguished_name.push(
+            rcgen::DnType::CommonName,
+            format!("{generation} intermediate"),
+        );
+        let intermediate = params.signed_by(&key, &issuer).unwrap();
+        bundle.push_str(&root.pem());
+        bundle.push_str(&intermediate.pem());
+    }
+    let mut response: serde_json::Value =
+        serde_json::from_slice(include_bytes!("fixtures/mint-success.json")).unwrap();
+    let base64 = base64::engine::general_purpose::STANDARD;
+    let fingerprints: Vec<String> = crate::tls::parse_pem_to_cert_list(bundle.as_bytes())
+        .unwrap()
+        .iter()
+        .map(|cert| crate::tls::sha256_hex(cert.as_ref()))
+        .collect();
+    let anchor = crate::kv_payload::TrustPayload {
+        trusted_ca_sha256: fingerprints.clone(),
+        ca_bundle_pem: bundle.clone(),
+    };
+    response["material"]["ca_anchor"] = super::protocol::encode_ca_anchor(&anchor).unwrap().into();
+    let bytes = base64
+        .decode(response["material"]["bootstrap_artifact"].as_str().unwrap())
+        .unwrap();
+    let mut artifact: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    artifact["ca_bundle_pem"] = bundle.into();
+    artifact["trusted_ca_sha256"] = serde_json::to_value(fingerprints).unwrap();
+    response["material"]["bootstrap_artifact"] =
+        base64.encode(serde_json::to_vec(&artifact).unwrap()).into();
+    let payload = serde_json::to_vec(&response).unwrap();
+    super::protocol::decode_mint_response(&payload).unwrap();
+    assert!(payload.len() > 65_536);
+    assert!(payload.len() <= super::MAX_RESPONSE_PAYLOAD_BYTES);
+    payload
+}

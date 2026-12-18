@@ -51,14 +51,18 @@ fn ca_params(name: &str) -> CertificateParams {
 
 impl Generation {
     fn new() -> Self {
+        Self::with_algorithm(&rcgen::PKCS_ECDSA_P256_SHA256)
+    }
+
+    fn with_algorithm(algorithm: &'static rcgen::SignatureAlgorithm) -> Self {
         let root = CertifiedIssuer::self_signed(
             ca_params("Bootroot Root CA"),
-            KeyPair::generate().expect("key"),
+            KeyPair::generate_for(algorithm).expect("key"),
         )
         .expect("root");
         let intermediate = CertifiedIssuer::signed_by(
             ca_params(INTERMEDIATE_NAME),
-            KeyPair::generate().expect("key"),
+            KeyPair::generate_for(algorithm).expect("key"),
             &root,
         )
         .expect("intermediate");
@@ -88,7 +92,7 @@ impl Generation {
     /// Issues a leaf under this generation's intermediate and returns its
     /// chain PEM and key PEM.
     fn leaf(&self, name: &str, not_after: (i32, u8, u8)) -> (String, String) {
-        let key = KeyPair::generate().expect("key");
+        let key = KeyPair::generate_for(self.intermediate.key().algorithm()).expect("key");
         let mut params = CertificateParams::new(vec![name.to_string()]).expect("params");
         params.is_ca = IsCa::NoCa;
         params.not_before = date_time_ymd(2020, 1, 1);
@@ -1760,4 +1764,17 @@ async fn the_pin_file_is_narrowed_only_after_the_wait_passes() {
         std::fs::read_to_string(pin).expect("read"),
         format!("# anchors\n{}\n", state.new_root_fp)
     );
+}
+
+#[test]
+fn ml_dsa_generations_are_distinguished_by_signature() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = Generation::with_algorithm(&rcgen::PKCS_ML_DSA_87);
+    let new = Generation::with_algorithm(&rcgen::PKCS_ML_DSA_87);
+    let (_, _, old_loaded) = old.write(dir.path(), "old");
+    let (_, _, new_loaded) = new.write(dir.path(), "new");
+    let (leaf, _) = old.leaf("test.example", (2099, 1, 1));
+    let der = leaf_der(&leaf);
+    assert!(old_loaded.signs(&der));
+    assert!(!new_loaded.signs(&der));
 }

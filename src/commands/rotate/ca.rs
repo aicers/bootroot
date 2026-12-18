@@ -1451,9 +1451,7 @@ fn cert_issued_by_new_intermediate(
     })?;
 
     Ok(leaf_cert.issuer() == inter_cert.subject()
-        && leaf_cert
-            .verify_signature(Some(inter_cert.public_key()))
-            .is_ok())
+        && bootroot::cert_chain::check_cert_signature(&leaf_cert, inter_cert.public_key()).is_ok())
 }
 
 pub(super) async fn rotate_trust_sync(
@@ -2445,89 +2443,95 @@ mod tests {
 
     #[test]
     fn cert_issued_by_self_signed_matches() {
-        use rcgen::{CertificateParams, DnType, Issuer, KeyPair};
+        for algorithm in [&rcgen::PKCS_ECDSA_P256_SHA256, &rcgen::PKCS_ML_DSA_87] {
+            use rcgen::{CertificateParams, DnType, Issuer, KeyPair};
 
-        let dir = tempdir().expect("tempdir");
-        let messages = test_messages();
+            let dir = tempdir().expect("tempdir");
+            let messages = test_messages();
 
-        let ca_key = KeyPair::generate().expect("ca key");
-        let mut ca_params = CertificateParams::new(vec!["Test CA".to_string()]).expect("ca params");
-        ca_params
-            .distinguished_name
-            .push(DnType::CommonName, "Test CA");
-        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let ca_cert = ca_params
-            .clone()
-            .self_signed(&ca_key)
-            .expect("self-signed CA");
-        let ca_issuer = Issuer::new(ca_params, ca_key);
+            let ca_key = KeyPair::generate_for(algorithm).expect("ca key");
+            let mut ca_params =
+                CertificateParams::new(vec!["Test CA".to_string()]).expect("ca params");
+            ca_params
+                .distinguished_name
+                .push(DnType::CommonName, "Test CA");
+            ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+            let ca_cert = ca_params
+                .clone()
+                .self_signed(&ca_key)
+                .expect("self-signed CA");
+            let ca_issuer = Issuer::new(ca_params, ca_key);
 
-        let leaf_key = KeyPair::generate().expect("leaf key");
-        let mut leaf_params =
-            CertificateParams::new(vec!["leaf.example.com".to_string()]).expect("leaf params");
-        leaf_params
-            .distinguished_name
-            .push(DnType::CommonName, "leaf.example.com");
-        let leaf_cert = leaf_params
-            .signed_by(&leaf_key, &ca_issuer)
-            .expect("signed leaf");
+            let leaf_key = KeyPair::generate_for(algorithm).expect("leaf key");
+            let mut leaf_params =
+                CertificateParams::new(vec!["leaf.example.com".to_string()]).expect("leaf params");
+            leaf_params
+                .distinguished_name
+                .push(DnType::CommonName, "leaf.example.com");
+            let leaf_cert = leaf_params
+                .signed_by(&leaf_key, &ca_issuer)
+                .expect("signed leaf");
 
-        let ca_path = dir.path().join("ca.crt");
-        let leaf_path = dir.path().join("leaf.crt");
-        fs::write(&ca_path, ca_cert.pem()).expect("write ca cert");
-        fs::write(&leaf_path, leaf_cert.pem()).expect("write leaf cert");
+            let ca_path = dir.path().join("ca.crt");
+            let leaf_path = dir.path().join("leaf.crt");
+            fs::write(&ca_path, ca_cert.pem()).expect("write ca cert");
+            fs::write(&leaf_path, leaf_cert.pem()).expect("write leaf cert");
 
-        assert!(
-            cert_issued_by_new_intermediate(&leaf_path, &ca_path, &messages).expect("check issuer"),
-            "leaf should be recognized as issued by the CA"
-        );
+            assert!(
+                cert_issued_by_new_intermediate(&leaf_path, &ca_path, &messages)
+                    .expect("check issuer"),
+                "leaf should be recognized as issued by the CA"
+            );
+        }
     }
 
     #[test]
     fn cert_issued_by_different_ca_does_not_match() {
-        use rcgen::{CertificateParams, DnType, Issuer, KeyPair};
+        for algorithm in [&rcgen::PKCS_ECDSA_P256_SHA256, &rcgen::PKCS_ML_DSA_87] {
+            use rcgen::{CertificateParams, DnType, Issuer, KeyPair};
 
-        let dir = tempdir().expect("tempdir");
-        let messages = test_messages();
+            let dir = tempdir().expect("tempdir");
+            let messages = test_messages();
 
-        let ca1_key = KeyPair::generate().expect("ca1 key");
-        let mut ca1_params =
-            CertificateParams::new(vec!["CA One".to_string()]).expect("ca1 params");
-        ca1_params
-            .distinguished_name
-            .push(DnType::CommonName, "CA One");
-        ca1_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let ca1_issuer = Issuer::new(ca1_params, ca1_key);
+            let ca1_key = KeyPair::generate_for(algorithm).expect("ca1 key");
+            let mut ca1_params =
+                CertificateParams::new(vec!["CA One".to_string()]).expect("ca1 params");
+            ca1_params
+                .distinguished_name
+                .push(DnType::CommonName, "CA One");
+            ca1_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+            let ca1_issuer = Issuer::new(ca1_params, ca1_key);
 
-        let ca2_key = KeyPair::generate().expect("ca2 key");
-        let mut ca2_params =
-            CertificateParams::new(vec!["CA Two".to_string()]).expect("ca2 params");
-        ca2_params
-            .distinguished_name
-            .push(DnType::CommonName, "CA Two");
-        ca2_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let ca2_cert = ca2_params.self_signed(&ca2_key).expect("self-signed CA2");
+            let ca2_key = KeyPair::generate_for(algorithm).expect("ca2 key");
+            let mut ca2_params =
+                CertificateParams::new(vec!["CA Two".to_string()]).expect("ca2 params");
+            ca2_params
+                .distinguished_name
+                .push(DnType::CommonName, "CA Two");
+            ca2_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+            let ca2_cert = ca2_params.self_signed(&ca2_key).expect("self-signed CA2");
 
-        let leaf_key = KeyPair::generate().expect("leaf key");
-        let mut leaf_params =
-            CertificateParams::new(vec!["leaf.example.com".to_string()]).expect("leaf params");
-        leaf_params
-            .distinguished_name
-            .push(DnType::CommonName, "leaf.example.com");
-        let leaf_cert = leaf_params
-            .signed_by(&leaf_key, &ca1_issuer)
-            .expect("signed leaf");
+            let leaf_key = KeyPair::generate_for(algorithm).expect("leaf key");
+            let mut leaf_params =
+                CertificateParams::new(vec!["leaf.example.com".to_string()]).expect("leaf params");
+            leaf_params
+                .distinguished_name
+                .push(DnType::CommonName, "leaf.example.com");
+            let leaf_cert = leaf_params
+                .signed_by(&leaf_key, &ca1_issuer)
+                .expect("signed leaf");
 
-        let ca2_path = dir.path().join("ca2.crt");
-        let leaf_path = dir.path().join("leaf.crt");
-        fs::write(&ca2_path, ca2_cert.pem()).expect("write ca2 cert");
-        fs::write(&leaf_path, leaf_cert.pem()).expect("write leaf cert");
+            let ca2_path = dir.path().join("ca2.crt");
+            let leaf_path = dir.path().join("leaf.crt");
+            fs::write(&ca2_path, ca2_cert.pem()).expect("write ca2 cert");
+            fs::write(&leaf_path, leaf_cert.pem()).expect("write leaf cert");
 
-        assert!(
-            !cert_issued_by_new_intermediate(&leaf_path, &ca2_path, &messages)
-                .expect("check issuer"),
-            "leaf should NOT be recognized as issued by a different CA"
-        );
+            assert!(
+                !cert_issued_by_new_intermediate(&leaf_path, &ca2_path, &messages)
+                    .expect("check issuer"),
+                "leaf should NOT be recognized as issued by a different CA"
+            );
+        }
     }
 
     #[test]

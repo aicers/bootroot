@@ -1970,7 +1970,14 @@ mod tests {
     }
 
     fn build_test_ca(label: &str) -> TestCa {
-        let root_key = rcgen::KeyPair::generate().unwrap();
+        build_test_ca_with_algorithm(label, &rcgen::PKCS_ECDSA_P256_SHA256)
+    }
+
+    fn build_test_ca_with_algorithm(
+        label: &str,
+        algorithm: &'static rcgen::SignatureAlgorithm,
+    ) -> TestCa {
+        let root_key = rcgen::KeyPair::generate_for(algorithm).unwrap();
         let mut root_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
         root_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
         root_params
@@ -1983,7 +1990,7 @@ mod tests {
         let root_cert = root_params.self_signed(&root_key).unwrap();
         let root_issuer = rcgen::Issuer::new(root_params, root_key);
 
-        let intermediate_key = rcgen::KeyPair::generate().unwrap();
+        let intermediate_key = rcgen::KeyPair::generate_for(algorithm).unwrap();
         let mut int_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
         int_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
         int_params
@@ -2013,7 +2020,8 @@ mod tests {
         let now = time::OffsetDateTime::now_utc();
         params.not_before = now - time::Duration::days(1);
         params.not_after = now + time::Duration::days(90);
-        let leaf_key = rcgen::KeyPair::generate().unwrap();
+        let leaf_key =
+            rcgen::KeyPair::generate_for(ca.intermediate_issuer.key().algorithm()).unwrap();
         let leaf = params
             .signed_by(&leaf_key, &ca.intermediate_issuer)
             .unwrap();
@@ -2652,6 +2660,30 @@ mod tests {
         let bundle_path = dir.path().join("ca-bundle.pem");
 
         let ca = build_test_ca("gen1");
+        let leaf_pem = sign_test_leaf("svc.example", &ca);
+        fs::write(&cert_path, &leaf_pem).unwrap();
+        fs::write(&bundle_path, test_bundle_pem(&ca)).unwrap();
+
+        let profile = build_profile(cert_path);
+        let trust = config::TrustSettings {
+            allow_classical_key_exchange: false,
+            ca_bundle_path: Some(bundle_path),
+            trusted_ca_sha256: Vec::new(),
+        };
+
+        let renew = should_renew(&profile, &trust, Duration::from_secs(THIRTY_DAYS_SECS))
+            .await
+            .unwrap();
+
+        assert!(!renew);
+    }
+    #[tokio::test]
+    async fn ml_dsa_leaf_does_not_need_renewal() {
+        let dir = tempfile::tempdir().unwrap();
+        let cert_path = dir.path().join("cert.pem");
+        let bundle_path = dir.path().join("ca-bundle.pem");
+
+        let ca = build_test_ca_with_algorithm("gen1", &rcgen::PKCS_ML_DSA_87);
         let leaf_pem = sign_test_leaf("svc.example", &ca);
         fs::write(&cert_path, &leaf_pem).unwrap();
         fs::write(&bundle_path, test_bundle_pem(&ca)).unwrap();

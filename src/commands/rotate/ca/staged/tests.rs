@@ -1965,3 +1965,18 @@ async fn openbao_recovery_trust_applies_only_to_a_staged_rotation() {
             .is_none()
     );
 }
+
+#[test]
+fn ml_dsa_staged_chain_rejects_the_old_generation() {
+    let params = ca_params(ROOT_CA_COMMON_NAME);
+    let key = KeyPair::generate_for(&rcgen::PKCS_ML_DSA_87).unwrap();
+    let root = params.self_signed(&key).unwrap();
+    let issuer = Issuer::new(params.clone(), key);
+    let key = KeyPair::generate_for(&rcgen::PKCS_ML_DSA_87).unwrap();
+    let intermediate = ca_params(INTERMEDIATE_CA_COMMON_NAME)
+        .signed_by(&key, &issuer)
+        .unwrap();
+    let foreign = params.self_signed(&key).unwrap();
+    assert!(cert_signed_by(intermediate.der(), root.der()).unwrap());
+    assert!(!cert_signed_by(intermediate.der(), foreign.der()).unwrap());
+}
