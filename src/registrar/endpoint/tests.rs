@@ -691,8 +691,7 @@ impl RegistrarRequestHandler for RejectingHandler {
     }
 }
 
-/// A handler that echoes a fixed body, for the transport tiers that do
-/// not care what a verb would have said.
+/// A handler that prefixes a fixed body with the dispatched request details.
 struct EchoHandler {
     response: Vec<u8>,
 }
@@ -713,6 +712,22 @@ impl RegistrarRequestHandler for EchoHandler {
         .into_bytes();
         response.extend_from_slice(&self.response);
         Box::pin(async move { Ok(response) })
+    }
+}
+
+/// A handler that returns its body unchanged, for response payload bounds.
+struct FixedResponseHandler {
+    response: Vec<u8>,
+}
+
+impl RegistrarRequestHandler for FixedResponseHandler {
+    fn handle<'a>(
+        &'a self,
+        _operation: Operation,
+        _payload: &'a [u8],
+        _caller: CallerIdentity,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, HandlerRefusal>> + Send + 'a>> {
+        Box::pin(async { Ok(self.response.clone()) })
     }
 }
 
@@ -1461,7 +1476,7 @@ async fn a_handler_refusal_is_a_zero_byte_clean_close_under_its_fixed_cause() {
 #[tokio::test]
 async fn an_over_long_response_closes_without_a_response_and_without_a_refusal() {
     let (logs, _guard) = capture_logs();
-    let handler = EchoHandler {
+    let handler = FixedResponseHandler {
         response: vec![b'y'; MAX_RESPONSE_PAYLOAD_BYTES + 1],
     };
     let observed = drive(&handler, &frame_of(b"mint", b"")).await;
@@ -5090,7 +5105,7 @@ fn directory_entries(dir: &std::path::Path) -> Vec<String> {
 #[tokio::test]
 async fn rotation_mint_with_four_ml_dsa_cas_passes_endpoint_write_path() {
     let payload = super::test_support::ml_dsa_rotation_mint();
-    let handler = EchoHandler {
+    let handler = FixedResponseHandler {
         response: payload.clone(),
     };
     let observed = drive(&handler, &frame_of(b"mint", b"{}")).await;
@@ -5101,7 +5116,7 @@ async fn rotation_mint_with_four_ml_dsa_cas_passes_endpoint_write_path() {
 async fn a_response_at_the_payload_bound_is_written() {
     let mut payload = super::test_support::ml_dsa_rotation_mint();
     payload.resize(MAX_RESPONSE_PAYLOAD_BYTES, b' ');
-    let handler = EchoHandler {
+    let handler = FixedResponseHandler {
         response: payload.clone(),
     };
     let observed = drive(&handler, &frame_of(b"mint", b"{}")).await;
