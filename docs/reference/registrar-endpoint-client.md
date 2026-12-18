@@ -133,7 +133,7 @@ non-expiry verdict keeps exactly the arm it had.
 | --- | --- | --- |
 | Connect timeout | 5 s | The dial alone. A host-local `AF_UNIX` connect, at the same scale as the endpoint's own handshake deadline. |
 | Read timeout | 30 s | The TLS handshake, the request write and the response read together. It spans the endpoint's verb execution, which has no server-side deadline of its own, with clear headroom over every server-side deadline. |
-| Response bound | 65,540 bytes | The response prefix plus the largest payload the endpoint will write, defined by referencing the endpoint's own constants so the two cannot drift. |
+| Response bound | 262,148 bytes | The response prefix plus the largest payload the endpoint will write, defined by referencing the endpoint's own constants so the two cannot drift. |
 
 The two timeouts are separately observable: a caller can tell which one
 elapsed. A response whose prefix declares more than the bound allows fails

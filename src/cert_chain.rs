@@ -255,6 +255,18 @@ mod tests {
     }
 
     #[test]
+    fn legacy_rsa_sha1_oids_remain_supported() {
+        // Public self-signed fixture generated with OpenSSL req -x509 -sha1.
+        let der = include_bytes!("../tests/fixtures/cert-chain/rsa-pkcs1-sha1.der");
+        let (_, mut cert) = x509_parser::parse_x509_certificate(der).unwrap();
+        check_cert_signature(&cert, cert.public_key()).unwrap();
+        // The alternate outer OID selects the same hash without changing TBS.
+        cert.signature_algorithm.algorithm =
+            x509_parser::der_parser::oid::Oid::from(&[1, 3, 14, 3, 2, 29]).unwrap();
+        check_cert_signature(&cert, cert.public_key()).unwrap();
+    }
+
+    #[test]
     fn pss_hashes_and_cross_curve_hashes_remain_supported() {
         // Public self-signed fixtures generated with OpenSSL 4.1.1 req -x509;
         // RSA uses rsa_padding_mode:pss, EC uses the named curve and digest.

@@ -5096,3 +5096,14 @@ async fn rotation_mint_with_four_ml_dsa_cas_passes_endpoint_write_path() {
     let observed = drive(&handler, &frame_of(b"mint", b"{}")).await;
     assert_eq!(decode_response(&observed), payload);
 }
+
+#[tokio::test]
+async fn a_response_at_the_payload_bound_is_written() {
+    let mut payload = super::test_support::ml_dsa_rotation_mint();
+    payload.resize(MAX_RESPONSE_PAYLOAD_BYTES, b' ');
+    let handler = EchoHandler {
+        response: payload.clone(),
+    };
+    let observed = drive(&handler, &frame_of(b"mint", b"{}")).await;
+    assert_eq!(decode_response(&observed), payload);
+}
