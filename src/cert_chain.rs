@@ -78,6 +78,69 @@ pub fn leaf_chains_to_bundle(leaf_pem: &[u8], bundle_pem: &[u8]) -> Result<bool>
     Ok(false)
 }
 
+/// Checks a certificate's signature against its issuer's public key.
+///
+/// # Errors
+/// Returns an error for an unsupported algorithm or an invalid signature.
+pub fn check_cert_signature(
+    cert: &X509Certificate<'_>,
+    issuer: &x509_parser::x509::SubjectPublicKeyInfo<'_>,
+) -> Result<(), x509_parser::error::X509Error> {
+    use aws_lc_rs::signature;
+    use x509_parser::error::X509Error;
+    use x509_parser::signature_algorithm::RsaSsaPssParams;
+
+    let unsupported = X509Error::SignatureUnsupportedAlgorithm;
+    let oid = cert.signature_algorithm.algorithm.to_id_string();
+    let algorithm: &dyn signature::VerificationAlgorithm = match oid.as_str() {
+        "1.2.840.113549.1.1.5" | "1.3.14.3.2.29" => {
+            &signature::RSA_PKCS1_1024_8192_SHA1_FOR_LEGACY_USE_ONLY
+        }
+        "1.2.840.113549.1.1.11" => &signature::RSA_PKCS1_2048_8192_SHA256,
+        "1.2.840.113549.1.1.12" => &signature::RSA_PKCS1_2048_8192_SHA384,
+        "1.2.840.113549.1.1.13" => &signature::RSA_PKCS1_2048_8192_SHA512,
+        "1.2.840.113549.1.1.10" => {
+            let params = cert
+                .signature_algorithm
+                .parameters
+                .as_ref()
+                .ok_or(unsupported)?;
+            let params = RsaSsaPssParams::try_from(params)
+                .map_err(|_| X509Error::SignatureUnsupportedAlgorithm)?;
+            match params.hash_algorithm_oid().to_id_string().as_str() {
+                "2.16.840.1.101.3.4.2.1" => &signature::RSA_PSS_2048_8192_SHA256,
+                "2.16.840.1.101.3.4.2.2" => &signature::RSA_PSS_2048_8192_SHA384,
+                "2.16.840.1.101.3.4.2.3" => &signature::RSA_PSS_2048_8192_SHA512,
+                _ => return Err(X509Error::SignatureUnsupportedAlgorithm),
+            }
+        }
+        "1.2.840.10045.4.3.2" | "1.2.840.10045.4.3.3" => {
+            let curve = issuer
+                .algorithm
+                .parameters
+                .as_ref()
+                .ok_or(unsupported)?
+                .as_oid()
+                .map_err(|_| X509Error::SignatureUnsupportedAlgorithm)?;
+            match (curve.to_id_string().as_str(), oid.as_str()) {
+                ("1.2.840.10045.3.1.7", "1.2.840.10045.4.3.2") => {
+                    &signature::ECDSA_P256_SHA256_ASN1
+                }
+                ("1.2.840.10045.3.1.7", _) => &signature::ECDSA_P256_SHA384_ASN1,
+                ("1.3.132.0.34", "1.2.840.10045.4.3.2") => &signature::ECDSA_P384_SHA256_ASN1,
+                ("1.3.132.0.34", _) => &signature::ECDSA_P384_SHA384_ASN1,
+                _ => return Err(X509Error::SignatureUnsupportedAlgorithm),
+            }
+        }
+        "1.3.101.112" => &signature::ED25519,
+        "2.16.840.1.101.3.4.3.19" => &signature::ML_DSA_87,
+        _ => return Err(unsupported),
+    };
+    signature::UnparsedPublicKey::new(algorithm, issuer.subject_public_key.as_ref())
+        .verify(cert.tbs_certificate.as_ref(), cert.signature_value.as_ref())
+        .map_err(|_| X509Error::SignatureVerificationError)
+}
+
 fn issued_by(child: &X509Certificate<'_>, ca: &X509Certificate<'_>) -> bool {
     if !is_ca_capable(ca) {
         return false;
@@ -85,11 +148,11 @@ fn issued_by(child: &X509Certificate<'_>, ca: &X509Certificate<'_>) -> bool {
     if child.issuer() != ca.subject() {
         return false;
     }
-    child.verify_signature(Some(ca.public_key())).is_ok()
+    check_cert_signature(child, ca.public_key()).is_ok()
 }
 
 fn is_self_signed(cert: &X509Certificate<'_>) -> bool {
-    cert.subject() == cert.issuer() && cert.verify_signature(None).is_ok()
+    cert.subject() == cert.issuer() && check_cert_signature(cert, cert.public_key()).is_ok()
 }
 
 fn is_ca_capable(cert: &X509Certificate<'_>) -> bool {
@@ -138,7 +201,14 @@ mod tests {
     }
 
     fn build_ca(label: &str) -> CaGeneration {
-        let root_key = KeyPair::generate().unwrap();
+        build_ca_with_algorithm(label, &rcgen::PKCS_ECDSA_P256_SHA256)
+    }
+
+    fn build_ca_with_algorithm(
+        label: &str,
+        algorithm: &'static rcgen::SignatureAlgorithm,
+    ) -> CaGeneration {
+        let root_key = KeyPair::generate_for(algorithm).unwrap();
         let mut root_params = CertificateParams::new(Vec::<String>::new()).unwrap();
         root_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         root_params
@@ -148,7 +218,7 @@ mod tests {
         let root_cert = root_params.self_signed(&root_key).unwrap();
         let root_issuer = Issuer::new(root_params, root_key);
 
-        let intermediate_key = KeyPair::generate().unwrap();
+        let intermediate_key = KeyPair::generate_for(algorithm).unwrap();
         let mut int_params = CertificateParams::new(Vec::<String>::new()).unwrap();
         int_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         int_params
@@ -173,7 +243,7 @@ mod tests {
         params
             .distinguished_name
             .push(DnType::CommonName, common_name);
-        let leaf_key = KeyPair::generate().unwrap();
+        let leaf_key = KeyPair::generate_for(ca.intermediate_issuer.key().algorithm()).unwrap();
         let leaf = params
             .signed_by(&leaf_key, &ca.intermediate_issuer)
             .unwrap();
@@ -182,6 +252,84 @@ mod tests {
 
     fn bundle(ca: &CaGeneration) -> String {
         format!("{}{}", ca.root_cert.pem(), ca.intermediate_cert.pem())
+    }
+
+    #[test]
+    fn legacy_rsa_sha1_oids_remain_supported() {
+        // Public self-signed fixture generated with OpenSSL req -x509 -sha1.
+        let der = include_bytes!("../tests/fixtures/cert-chain/rsa-pkcs1-sha1.der");
+        let (_, mut cert) = x509_parser::parse_x509_certificate(der).unwrap();
+        check_cert_signature(&cert, cert.public_key()).unwrap();
+        // The alternate outer OID selects the same hash without changing TBS.
+        cert.signature_algorithm.algorithm =
+            x509_parser::der_parser::oid::Oid::from(&[1, 3, 14, 3, 2, 29]).unwrap();
+        check_cert_signature(&cert, cert.public_key()).unwrap();
+    }
+
+    #[test]
+    fn pss_hashes_and_cross_curve_hashes_remain_supported() {
+        // Public self-signed fixtures generated with OpenSSL 4.1.1 req -x509;
+        // RSA uses rsa_padding_mode:pss, EC uses the named curve and digest.
+        for der in [
+            include_bytes!("../tests/fixtures/cert-chain/rsa-pss-sha256.der").as_slice(),
+            include_bytes!("../tests/fixtures/cert-chain/rsa-pss-sha384.der").as_slice(),
+            include_bytes!("../tests/fixtures/cert-chain/rsa-pss-sha512.der").as_slice(),
+            include_bytes!("../tests/fixtures/cert-chain/p256-sha384.der").as_slice(),
+            include_bytes!("../tests/fixtures/cert-chain/p384-sha256.der").as_slice(),
+        ] {
+            let (_, cert) = x509_parser::parse_x509_certificate(der).unwrap();
+            check_cert_signature(&cert, cert.public_key()).unwrap();
+        }
+    }
+
+    #[test]
+    fn supported_chains_and_rotated_issuers() {
+        for algorithm in [
+            &rcgen::PKCS_ML_DSA_87,
+            &rcgen::PKCS_ECDSA_P256_SHA256,
+            &rcgen::PKCS_ECDSA_P384_SHA384,
+            &rcgen::PKCS_RSA_SHA256,
+            &rcgen::PKCS_RSA_SHA384,
+            &rcgen::PKCS_RSA_SHA512,
+            &rcgen::PKCS_ED25519,
+        ] {
+            let ca = build_ca_with_algorithm("same-name", algorithm);
+            let foreign = build_ca_with_algorithm("same-name", algorithm);
+            let leaf = sign_leaf("svc.example", &ca);
+            assert!(
+                leaf_chains_to_bundle(leaf.as_bytes(), bundle(&ca).as_bytes()).unwrap(),
+                "{algorithm:?}"
+            );
+            assert!(
+                !leaf_chains_to_bundle(leaf.as_bytes(), bundle(&foreign).as_bytes()).unwrap(),
+                "{algorithm:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unsupported_and_corrupt_signatures_fail() {
+        for algorithm in [&rcgen::PKCS_ML_DSA_44, &rcgen::PKCS_ML_DSA_65] {
+            let ca = build_ca_with_algorithm("unsupported", algorithm);
+            let leaf = sign_leaf("svc.example", &ca);
+            assert!(!leaf_chains_to_bundle(leaf.as_bytes(), bundle(&ca).as_bytes()).unwrap());
+        }
+        let ca = build_ca_with_algorithm("ml", &rcgen::PKCS_ML_DSA_87);
+        let leaf = sign_leaf("svc.example", &ca);
+        let (_, pem) = x509_parser::pem::parse_x509_pem(leaf.as_bytes()).unwrap();
+        let (_, issuer_pem) =
+            x509_parser::pem::parse_x509_pem(ca.intermediate_cert.pem().as_bytes()).unwrap();
+        let (_, issuer) = x509_parser::parse_x509_certificate(&issuer_pem.contents).unwrap();
+        let mut der = pem.contents;
+        *der.last_mut().unwrap() ^= 1;
+        let (_, mut cert) = x509_parser::parse_x509_certificate(&der).unwrap();
+        assert!(check_cert_signature(&cert, issuer.public_key()).is_err());
+        cert.signature_algorithm.algorithm =
+            x509_parser::der_parser::oid::Oid::from(&[1, 2, 3, 4]).unwrap();
+        assert!(matches!(
+            check_cert_signature(&cert, issuer.public_key()),
+            Err(x509_parser::error::X509Error::SignatureUnsupportedAlgorithm)
+        ));
     }
 
     #[test]

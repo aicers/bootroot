@@ -77,7 +77,7 @@ use crate::registrar::endpoint_pin::{self, EndpointPinError};
 use crate::registrar_certs::SurfaceLeaf;
 
 /// Largest response this client will read off the wire, prefix
-/// included — 65,540 bytes as the endpoint's constants stand.
+/// included — 262,148 bytes as the endpoint's constants stand.
 ///
 /// Defined by referencing those constants rather than by restating a
 /// literal, so the caller's bound cannot drift from the server's when

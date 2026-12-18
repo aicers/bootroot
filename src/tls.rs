@@ -738,11 +738,12 @@ const KEY_MATCH_TEST_MESSAGE: &[u8] = b"bootroot-cert-key-match";
 
 /// The signature schemes the certificate/key match check will try, in
 /// preference order.
-const KEY_MATCH_SCHEMES: [rustls::SignatureScheme; 4] = [
+const KEY_MATCH_SCHEMES: [rustls::SignatureScheme; 5] = [
     rustls::SignatureScheme::ECDSA_NISTP256_SHA256,
     rustls::SignatureScheme::ECDSA_NISTP384_SHA384,
     rustls::SignatureScheme::RSA_PSS_SHA256,
     rustls::SignatureScheme::ED25519,
+    rustls::SignatureScheme::ML_DSA_87,
 ];
 
 /// Reports whether `signing_key` is the private key of `leaf`.
@@ -768,6 +769,7 @@ pub(crate) fn cert_key_matches(
             &aws_lc_rs::signature::ECDSA_P384_SHA384_ASN1
         }
         rustls::SignatureScheme::RSA_PSS_SHA256 => &aws_lc_rs::signature::RSA_PSS_2048_8192_SHA256,
+        rustls::SignatureScheme::ML_DSA_87 => &aws_lc_rs::signature::ML_DSA_87,
         rustls::SignatureScheme::ED25519 => &aws_lc_rs::signature::ED25519,
         _ => return false,
     };
@@ -1892,5 +1894,31 @@ mod default_profile_tests {
             .collect();
         assert_ne!(suites, []);
         assert_eq!(suites, base_tls13_suites);
+    }
+}
+
+#[cfg(test)]
+mod ml_dsa_key_tests {
+    use super::*;
+
+    #[test]
+    fn seed_form_key_matches_only_its_own_leaf() {
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_87).unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["test.example".to_owned()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let cert = rustls::pki_types::CertificateDer::from(cert.der().to_vec());
+        let signer = rustls::crypto::aws_lc_rs::sign::any_supported_type(
+            &rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+        )
+        .unwrap();
+        assert!(cert_key_matches(&cert, &*signer));
+        let other = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_87).unwrap();
+        let foreign = rustls::crypto::aws_lc_rs::sign::any_supported_type(
+            &rustls::pki_types::PrivatePkcs8KeyDer::from(other.serialize_der()).into(),
+        )
+        .unwrap();
+        assert!(!cert_key_matches(&cert, &*foreign));
     }
 }

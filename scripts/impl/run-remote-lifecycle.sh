@@ -305,6 +305,10 @@ ensure_openssl() {
   x509_help="$(openssl x509 -help 2>&1 || true)"
   grep -qE '^[[:space:]]*-ext([[:space:]]|$)' <<<"$x509_help" || fail \
     "openssl at ${openssl_bin} does not support 'x509 -ext', which this harness needs to read a certificate's subjectAltName; put a directory holding an openssl that supports it first on PATH"
+  local signature_algorithms
+  signature_algorithms="$(openssl list -signature-algorithms 2>&1 || true)"
+  grep -q 'ML-DSA-87' <<<"$signature_algorithms" || fail \
+    "openssl at ${openssl_bin} does not support ML-DSA-87 (OpenSSL 3.5 or later); put a directory holding an openssl that supports it first on PATH"
 }
 
 ensure_prerequisites() {
@@ -1024,7 +1028,7 @@ PY
   # so a random `openssl rand -hex 32` fingerprint would trip the
   # post-rotation renewal the self-heal phase drives.
   tmp_dir="$(mktemp -d)"
-  openssl req -x509 -nodes -newkey rsa:2048 \
+  openssl req -x509 -nodes -newkey ML-DSA-87 \
     -keyout "$tmp_dir/key.pem" \
     -out "$tmp_dir/cert.pem" \
     -days 1 \

@@ -65,7 +65,7 @@ exit 0
 SH
 chmod 700 "$WORK_DIR/bin/bootroot-agent"
 
-openssl req -x509 -nodes -newkey rsa:2048 \
+openssl req -x509 -nodes -newkey ML-DSA-87 \
   -keyout "$WORK_DIR/certs/$SERVICE_NAME.key" \
   -out "$WORK_DIR/certs/$SERVICE_NAME.crt" \
   -days 1 \

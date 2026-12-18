@@ -27,7 +27,7 @@ def ensure_cert_pair(work_dir: Path, service_name: str, hostname: str, instance_
         "-x509",
         "-nodes",
         "-newkey",
-        "rsa:2048",
+        "ML-DSA-87",
         "-keyout",
         str(key_path),
         "-out",

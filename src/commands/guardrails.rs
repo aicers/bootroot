@@ -1108,6 +1108,7 @@ fn verify_cert_key_match(
         rustls::SignatureScheme::ECDSA_NISTP384_SHA384,
         rustls::SignatureScheme::RSA_PSS_SHA256,
         rustls::SignatureScheme::ED25519,
+        rustls::SignatureScheme::ML_DSA_87,
     ];
     let signer = signing_key
         .choose_scheme(&schemes)
@@ -1131,6 +1132,7 @@ fn verify_cert_key_match(
             &aws_lc_rs::signature::ECDSA_P384_SHA384_ASN1
         }
         rustls::SignatureScheme::RSA_PSS_SHA256 => &aws_lc_rs::signature::RSA_PSS_2048_8192_SHA256,
+        rustls::SignatureScheme::ML_DSA_87 => &aws_lc_rs::signature::ML_DSA_87,
         rustls::SignatureScheme::ED25519 => &aws_lc_rs::signature::ED25519,
         other => anyhow::bail!("unsupported scheme for cert/key match: {other:?}"),
     };
@@ -1167,10 +1169,7 @@ fn validate_cert_chain_to_stepca_root(secrets_dir: &Path, cert_bytes: &[u8]) -> 
         .map_err(|e| anyhow::anyhow!("invalid root CA X.509: {e}"))?;
 
     // Direct chain: server cert signed by root CA key.
-    if server_cert
-        .verify_signature(Some(root_cert.public_key()))
-        .is_ok()
-    {
+    if bootroot::cert_chain::check_cert_signature(&server_cert, root_cert.public_key()).is_ok() {
         return Ok(());
     }
 
@@ -1180,11 +1179,9 @@ fn validate_cert_chain_to_stepca_root(secrets_dir: &Path, cert_bytes: &[u8]) -> 
         && let Ok((_, intermediate_pem)) = parse_x509_pem(&intermediate_bytes)
         && let Ok((_, intermediate_cert)) =
             x509_parser::parse_x509_certificate(&intermediate_pem.contents)
-        && server_cert
-            .verify_signature(Some(intermediate_cert.public_key()))
+        && bootroot::cert_chain::check_cert_signature(&server_cert, intermediate_cert.public_key())
             .is_ok()
-        && intermediate_cert
-            .verify_signature(Some(root_cert.public_key()))
+        && bootroot::cert_chain::check_cert_signature(&intermediate_cert, root_cert.public_key())
             .is_ok()
     {
         return Ok(());
@@ -3522,5 +3519,61 @@ tls_key_path = \"/app/bootroot-http01/tls/server.key\"
     fn resolve_responder_container_path_returns_none_for_other_prefix() {
         let secrets = Path::new("/tmp/secrets");
         assert!(resolve_responder_container_path("/other/path", secrets).is_none());
+    }
+}
+
+#[cfg(test)]
+mod ml_dsa_key_tests {
+    use super::*;
+
+    #[test]
+    fn ml_dsa_chain_checks_accept_only_the_current_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let certs = dir.path().join("certs");
+        std::fs::create_dir(&certs).unwrap();
+        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_87).unwrap();
+        let root = params.self_signed(&key).unwrap();
+        let issuer = rcgen::Issuer::new(params.clone(), key);
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_87).unwrap();
+        let intermediate = params.signed_by(&key, &issuer).unwrap();
+        let issuer = rcgen::Issuer::new(params.clone(), key);
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_87).unwrap();
+        let leaf = rcgen::CertificateParams::new(vec!["test.example".to_owned()])
+            .unwrap()
+            .signed_by(&key, &issuer)
+            .unwrap();
+        std::fs::write(certs.join(CA_ROOT_CERT_FILENAME), root.pem()).unwrap();
+        std::fs::write(
+            certs.join(CA_INTERMEDIATE_CERT_FILENAME),
+            intermediate.pem(),
+        )
+        .unwrap();
+        assert!(validate_cert_chain_to_stepca_root(dir.path(), leaf.pem().as_bytes()).is_ok());
+        let foreign = params.self_signed(&key).unwrap();
+        std::fs::write(certs.join(CA_ROOT_CERT_FILENAME), foreign.pem()).unwrap();
+        assert!(validate_cert_chain_to_stepca_root(dir.path(), leaf.pem().as_bytes()).is_err());
+    }
+
+    #[test]
+    fn seed_form_key_matches_only_its_own_leaf() {
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_87).unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["test.example".to_owned()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let cert = rustls::pki_types::CertificateDer::from(cert.der().to_vec());
+        let signer = rustls::crypto::aws_lc_rs::sign::any_supported_type(
+            &rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+        )
+        .unwrap();
+        assert!(verify_cert_key_match(&cert, &*signer).is_ok());
+        let other = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_87).unwrap();
+        let foreign = rustls::crypto::aws_lc_rs::sign::any_supported_type(
+            &rustls::pki_types::PrivatePkcs8KeyDer::from(other.serialize_der()).into(),
+        )
+        .unwrap();
+        assert!(verify_cert_key_match(&cert, &*foreign).is_err());
     }
 }

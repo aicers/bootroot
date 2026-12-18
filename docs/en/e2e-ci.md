@@ -1229,13 +1229,14 @@ prerequisite block rather than mid-run:
   ships as `/usr/bin/openssl` — does not have it. The check probes for
   the option rather than for the implementation's name and names the
   binary it found; the fix is to put a directory holding a capable
-  `openssl` first on `PATH`. All six scripts that check for `openssl`
+  `openssl` first on `PATH`. All scripts that check for `openssl`
   check this, not only the one that calls `-ext`, because the matrix
   runs every step against one host. The host's `openssl` and `curl` must
   also offer X25519MLKEM768 (OpenSSL 3.5 or later), because the harnesses
   reach OpenBao's TLS listener and the responder admin API with them. The
   registrar harnesses reach the registrar endpoint with the host's `python3`
   `ssl` module, which must also offer that group (OpenSSL 3.5 or later).
+  The host `openssl` must also support ML-DSA-87 (OpenSSL 3.5 or later).
 
 ## Init automation input/output rules
 

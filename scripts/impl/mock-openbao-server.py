@@ -130,7 +130,7 @@ def synthetic_trust_anchor(service: str, version: int) -> tuple[str, str]:
             "-x509",
             "-nodes",
             "-newkey",
-            "rsa:2048",
+            "ML-DSA-87",
             "-keyout",
             key_path,
             "-out",

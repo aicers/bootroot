@@ -107,6 +107,7 @@ fn verify_cert_key_match(
         rustls::SignatureScheme::ECDSA_NISTP384_SHA384,
         rustls::SignatureScheme::RSA_PSS_SHA256,
         rustls::SignatureScheme::ED25519,
+        rustls::SignatureScheme::ML_DSA_87,
     ];
     let signer = signing_key
         .choose_scheme(&schemes)
@@ -130,6 +131,7 @@ fn verify_cert_key_match(
             &aws_lc_rs::signature::ECDSA_P384_SHA384_ASN1
         }
         rustls::SignatureScheme::RSA_PSS_SHA256 => &aws_lc_rs::signature::RSA_PSS_2048_8192_SHA256,
+        rustls::SignatureScheme::ML_DSA_87 => &aws_lc_rs::signature::ML_DSA_87,
         rustls::SignatureScheme::ED25519 => &aws_lc_rs::signature::ED25519,
         other => anyhow::bail!("unsupported scheme for cert/key match: {other:?}"),
     };
@@ -355,5 +357,31 @@ impl AsyncWrite for LazyTlsStream {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod ml_dsa_key_tests {
+    use super::*;
+
+    #[test]
+    fn seed_form_key_matches_only_its_own_leaf() {
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_87).unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["test.example".to_owned()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let cert = rustls::pki_types::CertificateDer::from(cert.der().to_vec());
+        let signer = rustls::crypto::aws_lc_rs::sign::any_supported_type(
+            &rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+        )
+        .unwrap();
+        assert!(verify_cert_key_match(&cert, &*signer).is_ok());
+        let other = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_87).unwrap();
+        let foreign = rustls::crypto::aws_lc_rs::sign::any_supported_type(
+            &rustls::pki_types::PrivatePkcs8KeyDer::from(other.serialize_der()).into(),
+        )
+        .unwrap();
+        assert!(verify_cert_key_match(&cert, &*foreign).is_err());
     }
 }

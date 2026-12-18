@@ -2440,3 +2440,24 @@ async fn a_successful_exchange_logs_no_response_payload() {
     );
     marker_free(&events);
 }
+
+#[tokio::test]
+async fn rotation_mint_with_four_ml_dsa_cas_passes_client_read_path() {
+    let payload = super::super::test_support::ml_dsa_rotation_mint();
+    let deployment = Deployment::new();
+    let double = deployment.double(answered(response_frame(&payload)));
+    let response = mint_success(deployment.client().mint(register_request()).await.unwrap());
+    assert!(response.material.bootstrap_artifact().unwrap().len() > 30_000);
+    double.settled(1).await;
+}
+
+#[tokio::test]
+async fn a_response_at_the_payload_bound_is_accepted() {
+    let mut payload = super::super::test_support::ml_dsa_rotation_mint();
+    // JSON permits trailing whitespace, so the response remains a valid mint.
+    payload.resize(endpoint::MAX_RESPONSE_PAYLOAD_BYTES, b' ');
+    let deployment = Deployment::new();
+    let double = deployment.double(answered(response_frame(&payload)));
+    mint_success(deployment.client().mint(register_request()).await.unwrap());
+    double.settled(1).await;
+}

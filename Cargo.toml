@@ -58,14 +58,11 @@ toml_edit = "0.25"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 webpki-root-certs = "1"
-x509-parser = { version = "0.18", features = ["verify-aws"] }
+x509-parser = "0.18"
 
 [dev-dependencies]
-# `x509-parser` lets `rcgen` parse a CSR back and sign it, which is how
-# the issuance tests take a `build_csr_params` CSR through a local CA and
-# read the SAN off the leaf. It pulls in nothing new: the feature turns
-# on `x509-parser` 0.18 with `verify-aws`, the exact dependency and
-# feature this crate already declares above.
+# rcgen's `x509-parser` feature enables CSR parsing and turns on
+# `verify-aws` for test builds only. It pulls in no new crate.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem", "x509-parser"] }
 tokio = { version = "1", features = ["test-util"] }
 wiremock = "0.6"

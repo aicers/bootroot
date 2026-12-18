@@ -23,19 +23,22 @@ cd "$ROOT_DIR"
 IMPL_DIR="$ROOT_DIR/scripts/impl"
 LABEL="validate-e2e-openssl-compat"
 
-# All nine scripts that check for `openssl` gate on `x509 -ext`, not only
+# All scripts that check for `openssl` gate on `x509 -ext`, not only
 # `run-stepca-san.sh`, which is the sole caller: the matrix runs every
 # step against one host, so a host that cannot serve the SAN step cannot
 # serve the matrix. Pinning the set here is what keeps a later change
 # from quietly narrowing it back to the one script that calls the option.
 GATED_SCRIPTS=(
+  run-baseline.sh
   run-ca-key-rotation-recovery.sh
+  run-harness-smoke.sh
   run-local-lifecycle.sh
   run-openbao-tls-reown.sh
   run-openbao-user.sh
   run-postgres-user.sh
   run-reinit-recovery.sh
   run-remote-lifecycle.sh
+  run-rotation-recovery.sh
   run-secrets-owner.sh
   run-stepca-san.sh
 )
@@ -151,10 +154,10 @@ call_subject() {
 CAT_BIN="$(command -v cat)"
 
 make_openssl_stub() {
-  local dir="$1" exit_code="$2" help_text="$3"
+  local dir="$1" exit_code="$2" help_text="$3" algorithms="${4:-ML-DSA-87}"
   mkdir -p "$dir"
   printf '%s\n' "$help_text" >"$dir/help.txt"
-  printf '#!/bin/sh\n%q %q\nexit %s\n' "$CAT_BIN" "$dir/help.txt" "$exit_code" >"$dir/openssl"
+  printf '#!/bin/sh\nif [ "$1" = list ]; then printf "%%s\\n" "%s"; exit 0; fi\n%q %q\nexit %s\n' "$algorithms" "$CAT_BIN" "$dir/help.txt" "$exit_code" >"$dir/openssl"
   chmod +x "$dir/openssl"
 }
 
@@ -195,6 +198,13 @@ check_prerequisite_probe() {
   # prints the option but exits non-zero from `-help` still has it.
   expect_contains "accepts it even when -help exits non-zero" \
     "$(run_ensure_openssl "$subject" "$capable_noisy:$TOOLBOX")" ACCEPTED
+
+  local no_mldsa="$TMP_DIR/bin-no-mldsa-$script"
+  make_openssl_stub "$no_mldsa" 0 "$HELP_CAPABLE" ECDSA
+  local missing_mldsa
+  missing_mldsa="$(run_ensure_openssl "$subject" "$no_mldsa:$TOOLBOX")"
+  expect_lacks "rejects openssl without ML-DSA-87" "$missing_mldsa" ACCEPTED
+  expect_contains "rejection names ML-DSA-87" "$missing_mldsa" ML-DSA-87
 
   local rejected
   rejected="$(run_ensure_openssl "$subject" "$libre:$TOOLBOX")"
@@ -305,7 +315,7 @@ check_gating_is_not_narrowed() {
   discovered="$(cd "$IMPL_DIR" && { grep -lE '^ensure_openssl\(\) \{' ./*.sh || true; } | sed 's|^\./||' | sort | tr '\n' ' ')"
   local expected
   expected="$(printf '%s\n' "${GATED_SCRIPTS[@]}" | sort | tr '\n' ' ')"
-  expect_eq "the gated set is exactly the eight scripts that check for openssl" \
+  expect_eq "the gated set is exactly the scripts that check for openssl" \
     "$discovered" "$expected"
 
   local script
