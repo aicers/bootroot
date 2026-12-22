@@ -708,13 +708,38 @@ Where the crate handles key material or secrets:
    Fixed external providers using the library defaults: None.
    List any new client toward an external service here in the same pull
    request, with its profile, the reason, and where its failure shows.
-3. Remaining exception: step-ca has no key-exchange group setting and
-   still accepts clients offering only X25519. bootroot restricts it to
-   TLS 1.3 through `ca.json`. bootroot's clients toward it offer only
-   X25519MLKEM768, so step-ca negotiates it with every bootroot client.
-   If no step-ca release adds key-exchange group configuration by
-   2027-06-30, re-decide the exception: TLS termination in front of
-   step-ca, or a patched image.
+3. Remaining exceptions:
+   - step-ca has no key-exchange group setting and still accepts clients
+     offering only X25519. bootroot restricts it to TLS 1.3 through
+     `ca.json`. bootroot's clients toward it offer only X25519MLKEM768, so
+     step-ca negotiates it with every bootroot client. If no step-ca
+     release adds key-exchange group configuration by 2027-06-30, re-decide
+     the exception: TLS termination in front of step-ca, or a patched
+     image.
+   - step-ca's PostgreSQL client offers X25519, P-256, P-384 and P-521 next
+     to X25519MLKEM768, and step-ca has no setting for its groups.
+     PostgreSQL accepts only X25519MLKEM768 over TLS 1.3, so every
+     connection negotiates it.
+   - The OpenBao Agent sidecars, `openbao-agent-stepca` and
+     `openbao-agent-responder`, offer the same classical groups next to the
+     hybrid ones, and the agent's `vault` stanza has no setting for its
+     groups or TLS version. OpenBao's TLS API listener accepts only
+     X25519MLKEM768 over TLS 1.3, so every TLS connection negotiates it.
+   - OpenBao's cluster listeners, `127.0.0.1:8201` of the API listener and
+     `127.0.0.1:9102` of the metrics listener, accept X25519 and TLS 1.2.
+     `tls_min_version` and `tls_key_exchange_preferences` do not apply to
+     them, and `disable_clustering` is refused with Raft storage. They are
+     bound to the container's loopback, are not published, and have no
+     peer: bootroot runs a single OpenBao node. Every listener therefore
+     keeps a `cluster_address` on `127.0.0.1`; without one, OpenBao listens
+     on that listener's own host at the next port. Tests hold the three
+     OpenBao configurations and both base compose files to this.
+
+   With each OpenBao version update, check whether it has gained these
+   settings for the agents or the cluster listeners, and use them if so.
+   With each step-ca version update, check the same for its PostgreSQL
+   client.
+
    External clients whose groups bootroot cannot set: None.
 
 ## Validation
