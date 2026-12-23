@@ -352,6 +352,142 @@ fn deploy_stepca_metrics_port_is_exposed_but_never_published() {
     assert_metrics_port_exposed_never_published(&compose, "docker-compose.deploy.yml");
 }
 
+/// The ports of `OpenBao`'s cluster listeners, of the API listener and of
+/// the metrics listener. They accept classical key exchange and TLS 1.2 and
+/// cannot be configured or turned off (`AGENTS.md`, "TLS key exchange
+/// settings"), so nothing outside the container may reach them.
+const OPENBAO_CLUSTER_PORTS: [u16; 2] = [8201, 9102];
+const OPENBAO_API_PORT: u16 = 8200;
+
+/// Returns the container ports a `ports:` line publishes, as an inclusive
+/// range: `target` of the long syntax, the last field of the short one.
+/// Returns `Ok(None)` for a long-syntax line that names no container port,
+/// and the entry itself when it cannot be read.
+fn published_container_ports(entry: &str) -> Result<Option<(u16, u16)>, &str> {
+    let text = entry_text(entry);
+    let container = if let Some((key, value)) = text.split_once(": ") {
+        match key {
+            "target" => value.trim(),
+            "published" | "host_ip" | "protocol" | "app_protocol" | "mode" | "name" => {
+                return Ok(None);
+            }
+            _ => return Err(entry),
+        }
+    } else {
+        text.rsplit(':').next().unwrap_or(text)
+    };
+    let container = container
+        .split_once('/')
+        .map_or(container, |(ports, _)| ports)
+        .trim_matches(['"', '\'']);
+    let (first, last) = container.split_once('-').unwrap_or((container, container));
+    match (first.parse(), last.parse()) {
+        (Ok(first), Ok(last)) => Ok(Some((first, last))),
+        _ => Err(entry),
+    }
+}
+
+/// Container ports are compared, not the text: an install may well publish
+/// the API on host port 8201, and a range publishes ports it does not
+/// spell. An entry or a `ports:` this reader cannot follow is rejected.
+fn assert_openbao_cluster_ports_never_published(compose: &str, file_name: &str) {
+    let published = service_key_value(compose, "openbao", "ports")
+        .unwrap_or_else(|| panic!("{file_name} must declare ports: on openbao"));
+    let entries = published.entries().unwrap_or_else(|| {
+        panic!(
+            "{file_name} writes openbao's ports: in a form this guard cannot read: {published:?}"
+        )
+    });
+    let ranges: Vec<(u16, u16)> = entries
+        .iter()
+        .filter_map(|entry| {
+            published_container_ports(entry).unwrap_or_else(|entry| {
+                panic!("{file_name} has an openbao ports: entry this guard cannot read: {entry}")
+            })
+        })
+        .collect();
+    let container_port_reachable = |port| {
+        ranges
+            .iter()
+            .any(|(first, last)| (*first..=*last).contains(&port))
+    };
+    assert!(
+        container_port_reachable(OPENBAO_API_PORT),
+        "{file_name} must publish openbao's API port, found: {entries:?}"
+    );
+    for port in OPENBAO_CLUSTER_PORTS {
+        assert!(
+            !container_port_reachable(port),
+            "{file_name} must not publish openbao's cluster port {port}, found: {entries:?}"
+        );
+    }
+}
+
+#[test]
+fn openbao_cluster_ports_are_never_published() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for file_name in ["docker-compose.yml", "docker-compose.deploy.yml"] {
+        let compose = fs::read_to_string(root.join(file_name)).expect("read compose file");
+        assert_openbao_cluster_ports_never_published(&compose, file_name);
+    }
+}
+
+/// An `openbao` service publishing its API and `extra`, beside a step-ca
+/// whose own `9102` is no concern of this guard.
+fn openbao_ports_fixture(extra: &str) -> String {
+    format!(
+        "services:\n  openbao:\n    ports:\n      \
+         - \"127.0.0.1:${{OPENBAO_HOST_PORT:-8200}}:8200\"\n{extra}  \
+         step-ca:\n    ports:\n      - \"9102:9102\"\n    expose:\n      - \"9102\"\n"
+    )
+}
+
+#[test]
+fn cluster_port_guard_accepts_other_ports_and_other_services() {
+    for extra in [
+        "",
+        "      - \"127.0.0.1:8201:8200\"\n",
+        "      - \"9101\"\n",
+        "      - target: 9101\n        published: \"9102\"\n        protocol: tcp\n",
+    ] {
+        assert_openbao_cluster_ports_never_published(&openbao_ports_fixture(extra), "fixture");
+    }
+}
+
+/// Every syntax that publishes a cluster port is refused, and so is an
+/// entry whose container port cannot be read.
+#[test]
+fn cluster_port_guard_rejects_every_publishing_syntax() {
+    for (extra, reason) in [
+        ("      - \"8201\"\n", "cluster port 8201"),
+        ("      - 9102\n", "cluster port 9102"),
+        ("      - \"8201:8201\"\n", "cluster port 8201"),
+        (
+            "      - \"127.0.0.1:19102:9102/tcp\"\n",
+            "cluster port 9102",
+        ),
+        ("      - \"8200-8201:8200-8201\"\n", "cluster port 8201"),
+        (
+            "      - target: 9102\n        published: \"19102\"\n",
+            "cluster port 9102",
+        ),
+        (
+            "      - published: \"18201\"\n        target: \"8201\"\n",
+            "cluster port 8201",
+        ),
+        ("      - \"8300:${PORT:-8201}\"\n", "cannot read"),
+        ("      - {target: 8201}\n", "cannot read"),
+    ] {
+        let compose = openbao_ports_fixture(extra);
+        let panic = std::panic::catch_unwind(|| {
+            assert_openbao_cluster_ports_never_published(&compose, "fixture");
+        })
+        .expect_err(extra);
+        let message = panic.downcast_ref::<String>().expect("panic message");
+        assert!(message.contains(reason), "{extra:?}: {message}");
+    }
+}
+
 /// The production stack of `docker-compose.deploy.yml`: the services
 /// whose output the host journal collects.
 const DEPLOY_PRODUCTION_SERVICES: [&str; 4] = ["openbao", "postgres", "step-ca", "bootroot-http01"];

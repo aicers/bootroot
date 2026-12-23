@@ -8,6 +8,9 @@ api_addr     = "http://127.0.0.1:8200"
 
 listener "tcp" {
   address = "0.0.0.0:8200"
+  # Keep this line, and keep it on loopback. The cluster listener accepts
+  # classical key exchange and TLS 1.2, and OpenBao has no setting for either.
+  # Without this line it listens on this listener's own host, next port up.
   cluster_address = "127.0.0.1:8201"
   tls_disable = 1
   telemetry {
@@ -17,6 +20,9 @@ listener "tcp" {
 
 listener "tcp" {
   address = "0.0.0.0:9101"
+  # Keep this line, and keep it on loopback. The cluster listener accepts
+  # classical key exchange and TLS 1.2, and OpenBao has no setting for either.
+  # Without this line it listens on this listener's own host, next port up.
   cluster_address = "127.0.0.1:9102"
   tls_disable = 1
   telemetry {

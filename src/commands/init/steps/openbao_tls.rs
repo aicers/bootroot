@@ -739,6 +739,9 @@ api_addr     = "https://127.0.0.1:8200"
 
 listener "tcp" {{
   address = "0.0.0.0:8200"
+  # Keep this line, and keep it on loopback. The cluster listener accepts
+  # classical key exchange and TLS 1.2, and OpenBao has no setting for either.
+  # Without this line it listens on this listener's own host, next port up.
   cluster_address = "127.0.0.1:8201"
   tls_cert_file = "{OPENBAO_TLS_CONTAINER_CERT_PATH}"
   tls_key_file  = "{OPENBAO_TLS_CONTAINER_KEY_PATH}"
@@ -751,6 +754,9 @@ listener "tcp" {{
 
 listener "tcp" {{
   address = "{metrics_address}"
+  # Keep this line, and keep it on loopback. The cluster listener accepts
+  # classical key exchange and TLS 1.2, and OpenBao has no setting for either.
+  # Without this line it listens on this listener's own host, next port up.
   cluster_address = "127.0.0.1:9102"
   tls_disable = 1
   telemetry {{
@@ -922,6 +928,9 @@ api_addr     = "http://127.0.0.1:8200"
 
 listener "tcp" {
   address = "0.0.0.0:8200"
+  # Keep this line, and keep it on loopback. The cluster listener accepts
+  # classical key exchange and TLS 1.2, and OpenBao has no setting for either.
+  # Without this line it listens on this listener's own host, next port up.
   cluster_address = "127.0.0.1:8201"
   tls_disable = 1
   telemetry {
@@ -931,6 +940,9 @@ listener "tcp" {
 
 listener "tcp" {
   address = "0.0.0.0:9101"
+  # Keep this line, and keep it on loopback. The cluster listener accepts
+  # classical key exchange and TLS 1.2, and OpenBao has no setting for either.
+  # Without this line it listens on this listener's own host, next port up.
   cluster_address = "127.0.0.1:9102"
   tls_disable = 1
   telemetry {
@@ -2221,20 +2233,138 @@ mod tests {
             content.contains(&format!("api_addr     = \"{api_addr}\"\n")),
             "{content}"
         );
-        assert!(
-            content
-                .contains("address = \"0.0.0.0:8200\"\n  cluster_address = \"127.0.0.1:8201\"\n"),
-            "{content}"
-        );
-        assert!(
-            content
-                .contains("address = \"0.0.0.0:9101\"\n  cluster_address = \"127.0.0.1:9102\"\n"),
+        assert_eq!(
+            loopback_cluster_addresses(content),
+            Ok(cluster_addresses_with_metrics_on("0.0.0.0:9101")),
             "{content}"
         );
         assert!(!content.contains("storage \"file\""), "{content}");
         // Spelled in two parts so that the setting's name appears nowhere in
         // the tree and a plain `git grep` for it stays empty.
         assert!(!content.contains(concat!("disable_", "mlock")), "{content}");
+    }
+
+    /// The `(address, cluster_address)` pair of every listener in `content`,
+    /// or why one of them breaks the conditions `OpenBao`'s cluster listeners
+    /// are accepted under: each `listener` stanza sets exactly one
+    /// `cluster_address`, on `127.0.0.1`. Commented-out text sets nothing.
+    fn loopback_cluster_addresses(content: &str) -> Result<Vec<(String, String)>, String> {
+        let mut pairs = Vec::new();
+        let mut depth = 0usize;
+        let mut in_block_comment = false;
+        let mut listener: Option<(Vec<String>, Vec<String>)> = None;
+        for line in content.lines() {
+            let stripped = strip_hcl_comments(line, &mut in_block_comment);
+            let active = stripped.text.trim();
+            if depth == 0 && active.starts_with("listener") {
+                listener = Some((Vec::new(), Vec::new()));
+            } else if depth == 1
+                && let Some((addresses, cluster_addresses)) = &mut listener
+            {
+                match hcl_string_attribute(active) {
+                    Some(("address", value)) => addresses.push(value.to_string()),
+                    Some(("cluster_address", value)) => cluster_addresses.push(value.to_string()),
+                    _ => {}
+                }
+            }
+            depth = (depth + active.matches('{').count())
+                .checked_sub(active.matches('}').count())
+                .ok_or("unbalanced braces")?;
+            if depth == 0
+                && let Some((addresses, cluster_addresses)) = listener.take()
+            {
+                let ([address], [cluster_address]) =
+                    (addresses.as_slice(), cluster_addresses.as_slice())
+                else {
+                    return Err(format!(
+                        "listener {addresses:?} must set one cluster_address: {cluster_addresses:?}"
+                    ));
+                };
+                let on_loopback = cluster_address
+                    .parse::<std::net::SocketAddr>()
+                    .is_ok_and(|socket| socket.ip() == std::net::Ipv4Addr::LOCALHOST);
+                if !on_loopback {
+                    return Err(format!(
+                        "listener {address} has cluster_address {cluster_address} off 127.0.0.1"
+                    ));
+                }
+                pairs.push((address.clone(), cluster_address.clone()));
+            }
+        }
+        Ok(pairs)
+    }
+
+    /// The listeners every server config declares, with the metrics listener
+    /// on `metrics_address`.
+    fn cluster_addresses_with_metrics_on(metrics_address: &str) -> Vec<(String, String)> {
+        [
+            ("0.0.0.0:8200", "127.0.0.1:8201"),
+            (metrics_address, "127.0.0.1:9102"),
+        ]
+        .map(|(address, cluster)| (address.to_string(), cluster.to_string()))
+        .to_vec()
+    }
+
+    /// The three server configurations, named, with the TLS one in both of
+    /// its forms, and the metrics address each is expected to carry.
+    fn server_configs() -> Vec<(&'static str, String, &'static str)> {
+        let messages = crate::i18n::test_messages();
+        let mut configs = vec![("canonical", canonical_hcl(), "0.0.0.0:9101")];
+        let (dir, hcl) = compose_dir_with_hcl("placeholder");
+        write_openbao_hcl_plaintext(dir.path(), &messages).unwrap();
+        configs.push((
+            "plaintext",
+            fs::read_to_string(&hcl).unwrap(),
+            "0.0.0.0:9101",
+        ));
+        for (name, metrics_on_loopback, metrics_address) in [
+            ("tls, metrics on all addresses", false, "0.0.0.0:9101"),
+            ("tls, metrics on loopback", true, "127.0.0.1:9101"),
+        ] {
+            write_openbao_hcl_with_tls(dir.path(), metrics_on_loopback, &messages).unwrap();
+            configs.push((name, fs::read_to_string(&hcl).unwrap(), metrics_address));
+        }
+        configs
+    }
+
+    /// `OpenBao`'s cluster listeners accept classical key exchange and TLS
+    /// 1.2 and cannot be configured or turned off, which is acceptable only
+    /// while each stays on the container's loopback (`AGENTS.md`, "TLS key
+    /// exchange settings"). A listener without a `cluster_address` would put
+    /// its cluster listener on its own host at the next port.
+    #[test]
+    fn every_listener_keeps_its_cluster_address_on_loopback() {
+        for (name, content, metrics_address) in server_configs() {
+            assert_eq!(
+                loopback_cluster_addresses(&content),
+                Ok(cluster_addresses_with_metrics_on(metrics_address)),
+                "{name}: {content}"
+            );
+        }
+    }
+
+    /// The reader above refuses each way either `cluster_address` can stop
+    /// protecting its listener, in every configuration.
+    #[test]
+    fn a_missing_or_exposed_cluster_address_is_refused() {
+        for (name, content, _) in server_configs() {
+            for port in ["8201", "9102"] {
+                let line = format!("  cluster_address = \"127.0.0.1:{port}\"\n");
+                assert_eq!(content.matches(&line).count(), 1, "{name}: {content}");
+                for (replacement, reason) in [
+                    (String::new(), "must set one cluster_address"),
+                    (format!("  #{line}"), "must set one cluster_address"),
+                    (format!("  /*{line}  */\n"), "must set one cluster_address"),
+                    (line.replace("127.0.0.1", "0.0.0.0"), "off 127.0.0.1"),
+                    (line.replace("127.0.0.1", "[::]"), "off 127.0.0.1"),
+                    (line.replace("127.0.0.1", ""), "off 127.0.0.1"),
+                ] {
+                    let error = loopback_cluster_addresses(&content.replace(&line, &replacement))
+                        .expect_err(&replacement);
+                    assert!(error.contains(reason), "{name}, {replacement:?}: {error}");
+                }
+            }
+        }
     }
 
     fn canonical_hcl() -> String {
