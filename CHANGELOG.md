@@ -4,6 +4,13 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.3](https://github.com/aicers/bootroot/compare/0.10.2...0.10.3) - 2026-12-24
+
+### Other
+
+- chore: update shared instruction blocks to 0.7.4 ([#1274](https://github.com/aicers/bootroot/pull/1274))
+- test: guard OpenBao's cluster listeners and record its TLS exceptions ([#1272](https://github.com/aicers/bootroot/pull/1272))
+
 ## [0.10.2](https://github.com/aicers/bootroot/compare/0.10.1...0.10.2) - 2026-12-18
 
 ### Added
