@@ -60,9 +60,12 @@ pub fn parse_trust_payload(data: &serde_json::Value) -> Result<TrustPayload> {
 ///
 /// # Errors
 ///
-/// Returns an error when the bundle parses to zero certificates or when a
-/// fingerprint is not present among the bundle certificates' SHA-256 hashes.
-fn validate_bundle_consistency(ca_bundle_pem: &str, fingerprints: &[String]) -> Result<()> {
+/// Returns an error when the bundle is malformed, parses to zero certificates,
+/// or a fingerprint is not present among the bundle certificates' SHA-256 hashes.
+pub(crate) fn validate_bundle_consistency(
+    ca_bundle_pem: &str,
+    fingerprints: &[String],
+) -> Result<()> {
     let certs = crate::tls::parse_pem_to_cert_list(ca_bundle_pem.as_bytes())
         .context("trust payload ca_bundle_pem is not a valid certificate bundle")?;
     let present: HashSet<String> = certs

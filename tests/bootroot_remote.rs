@@ -15,9 +15,15 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 #[tokio::test]
 async fn bootstrap_rejects_invalid_trust_without_replacing_existing_files() {
     let (bundle, pins, _) = ca_bundle_fixture::fixture();
+    let damaged = bundle.replacen(
+        "-----BEGIN CERTIFICATE-----\n",
+        "-----BEGIN CERTIFICATE-----\n!!!\n",
+        1,
+    );
     for trust in [
         json!({ "trusted_ca_sha256": pins, "ca_bundle_pem": "not PEM" }),
         json!({ "trusted_ca_sha256": ["0".repeat(64)], "ca_bundle_pem": bundle }),
+        json!({ "trusted_ca_sha256": pins, "ca_bundle_pem": damaged }),
     ] {
         let paths = BootstrapPaths::new();
         fs::create_dir_all(paths.ca_bundle.parent().unwrap()).unwrap();
@@ -43,6 +49,64 @@ async fn bootstrap_rejects_invalid_trust_without_replacing_existing_files() {
             String::from_utf8_lossy(&output.stderr).contains("trust payload"),
             "{output:?}"
         );
+        for (path, contents) in before {
+            assert_eq!(fs::read(path).unwrap(), contents, "{}", path.display());
+        }
+    }
+}
+
+#[tokio::test]
+async fn bootstrap_rejects_invalid_artifact_without_replacing_existing_files() {
+    let (bundle, pins, _) = ca_bundle_fixture::fixture();
+    let damaged = bundle.replacen(
+        "-----BEGIN CERTIFICATE-----\n",
+        "-----BEGIN CERTIFICATE-----\n!!!\n",
+        1,
+    );
+    for (input, trusted) in [
+        (bundle.as_str(), vec!["0".repeat(64)]),
+        ("not PEM", pins.clone()),
+        (damaged.as_str(), pins),
+        (damaged.as_str(), Vec::new()),
+    ] {
+        let paths = BootstrapPaths::new();
+        fs::create_dir_all(paths.ca_bundle.parent().unwrap()).unwrap();
+        fs::write(&paths.ca_bundle, &bundle).unwrap();
+        fs::write(&paths.agent_config, "email = \"operator@example.test\"\n").unwrap();
+        let before: Vec<_> = [&paths.ca_bundle, &paths.agent_config, &paths.secret_id]
+            .into_iter()
+            .map(|path| (path, fs::read(path).unwrap()))
+            .collect();
+        let artifact = paths.agent_config.parent().unwrap().join("bootstrap.json");
+        fs::write(
+            &artifact,
+            serde_json::to_vec(&json!({
+                "schema_version": 5,
+                "openbao_url": "http://127.0.0.1:0",
+                "kv_mount": "secret",
+                "registration_id": "edge-proxy",
+                "service_name": "edge-proxy",
+                "profile_instance_id": "001",
+                "role_id_path": paths.role_id,
+                "secret_id_path": paths.secret_id,
+                "eab_file_path": paths.eab_file,
+                "agent_config_path": paths.agent_config,
+                "ca_bundle_path": paths.ca_bundle,
+                "ca_bundle_pem": input,
+                "trusted_ca_sha256": trusted,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_bootroot-remote"))
+            .arg("bootstrap")
+            .arg("--artifact")
+            .arg(&artifact)
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("bootstrap artifact"), "{output:?}");
         for (path, contents) in before {
             assert_eq!(fs::read(path).unwrap(), contents, "{}", path.display());
         }
@@ -132,6 +196,69 @@ async fn bootstrap_bundle_writers_match_issuance_for_equivalent_payloads() {
         assert!(output.status.success(), "{output:?}");
         assert_eq!(fs::read(&paths.ca_bundle).unwrap(), expected.as_bytes());
     }
+}
+
+#[tokio::test]
+async fn bootstrap_service_artifact_keeps_embedded_certificates_until_kv_trust_is_applied() {
+    let (expected, pins, _) = ca_bundle_fixture::fixture();
+    let extra = rcgen::generate_simple_self_signed(vec!["extra.example".to_string()])
+        .unwrap()
+        .cert;
+    let embedded = format!("{expected}{}", extra.pem());
+    // Service provisioning advertises all embedded certificates, even when
+    // the KV payload pins only a subset of them.
+    let artifact_pins = bootroot::remote_bootstrap::fingerprints_from_bundle(&embedded);
+    let paths = BootstrapPaths::new();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/auth/approle/login"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "auth": { "client_token": "remote-token" }
+        })))
+        .mount(&server)
+        .await;
+    stub_shared_service_payloads(
+        &server,
+        json!({ "trusted_ca_sha256": pins, "ca_bundle_pem": embedded }),
+    )
+    .await;
+    let empty_role_id = paths.agent_config.parent().unwrap().join("empty-role-id");
+    fs::write(&empty_role_id, " \n").unwrap();
+    let artifact = paths.agent_config.parent().unwrap().join("bootstrap.json");
+    let mut payload = json!({
+        "schema_version": 5,
+        "openbao_url": server.uri(),
+        "kv_mount": "secret",
+        "registration_id": "edge-proxy",
+        "service_name": "edge-proxy",
+        "profile_instance_id": "001",
+        "role_id_path": empty_role_id,
+        "secret_id_path": paths.secret_id,
+        "eab_file_path": paths.eab_file,
+        "agent_config_path": paths.agent_config,
+        "ca_bundle_path": paths.ca_bundle,
+        "ca_bundle_pem": embedded,
+        "trusted_ca_sha256": artifact_pins,
+    });
+    fs::write(&artifact, serde_json::to_vec(&payload).unwrap()).unwrap();
+    let run = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_bootroot-remote"))
+            .arg("bootstrap")
+            .arg("--artifact")
+            .arg(&artifact)
+            .output()
+            .unwrap()
+    };
+    let output = run();
+    assert!(!output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Secret file is empty"));
+    assert_eq!(fs::read(&paths.ca_bundle).unwrap(), embedded.as_bytes());
+
+    payload["role_id_path"] = json!(paths.role_id);
+    fs::write(&artifact, serde_json::to_vec(&payload).unwrap()).unwrap();
+    let output = run();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(fs::read(&paths.ca_bundle).unwrap(), expected.as_bytes());
 }
 
 #[tokio::test]

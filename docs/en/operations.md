@@ -4059,6 +4059,11 @@ This section covers how to operate two trust settings together:
   final newline. Unpinned certificates are omitted. Issuance preserves
   these bytes when its chain adds no certificate. Legacy bootstrap
   artifacts without pins retain all certificates in their embedded bundle.
+  Service-generated artifacts pin every embedded certificate, so their initial
+  write can retain certificates absent from the KV pins; the subsequent KV
+  trust write removes those certificates before bootstrap completes.
+  Malformed bundles or pins missing from the bundle are rejected before
+  replacing an existing bundle file.
 
 Permissions/ownership:
 

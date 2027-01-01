@@ -1256,7 +1256,10 @@ async fn apply_trust_to_disk(
     {
         let _bundle = crate::ca_bundle_lock::hold(ca_bundle_path).await;
         let bundle =
-            crate::acme::normalize_ca_bundle(&payload.ca_bundle_pem, &payload.trusted_ca_sha256);
+            crate::acme::normalize_ca_bundle(&payload.ca_bundle_pem, &payload.trusted_ca_sha256)
+                .with_context(|| {
+                    format!("validating CA bundle for {}", ca_bundle_path.display())
+                })?;
         fs_util::write_ca_bundle(ca_bundle_path, &bundle, policy)
             .await
             .with_context(|| {

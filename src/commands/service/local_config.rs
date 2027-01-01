@@ -400,7 +400,8 @@ async fn write_local_ca_bundle(
     policy: CertGroupPolicy,
     messages: &Messages,
 ) -> Result<()> {
-    let contents = bootroot::acme::normalize_ca_bundle(bundle_pem, trusted);
+    let contents = bootroot::acme::normalize_ca_bundle(bundle_pem, trusted)
+        .with_context(|| format!("validating CA bundle for {}", path.display()))?;
     fs_util::write_ca_bundle(path, &contents, policy)
         .await
         .with_context(|| messages.error_write_file_failed(&path.display().to_string()))?;
@@ -1101,6 +1102,37 @@ mod tests {
         let args = hook["args"].as_array().expect("args must be an array");
         assert_eq!(args.get(0).unwrap().as_str().unwrap(), "line1\tline2");
         assert_eq!(args.get(1).unwrap().as_str().unwrap(), "back\\slash");
+    }
+
+    #[tokio::test]
+    async fn write_local_ca_bundle_rejects_invalid_trust_without_replacing_file() {
+        let (bundle, pins, _) = ca_bundle_fixture::fixture();
+        let damaged = bundle.replacen(
+            "-----BEGIN CERTIFICATE-----\n",
+            "-----BEGIN CERTIFICATE-----\n!!!\n",
+            1,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ca-bundle.pem");
+        std::fs::write(&path, &bundle).unwrap();
+        for (input, trusted) in [
+            (bundle.as_str(), vec!["0".repeat(64)]),
+            ("not PEM", pins.clone()),
+            (damaged.as_str(), pins),
+            (bundle.as_str(), Vec::new()),
+        ] {
+            let error = write_local_ca_bundle(
+                &path,
+                input,
+                &trusted,
+                CertGroupPolicy::none(),
+                &crate::i18n::test_messages(),
+            )
+            .await
+            .unwrap_err();
+            assert!(error.to_string().contains("validating CA bundle"));
+            assert_eq!(std::fs::read(&path).unwrap(), bundle.as_bytes());
+        }
     }
 
     #[tokio::test]

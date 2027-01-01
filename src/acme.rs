@@ -27,11 +27,21 @@ pub(crate) use flow::{merge_ca_bundle, verify_chain_fingerprints};
 /// Retains only certificates whose DER SHA-256 fingerprints are in `trusted`,
 /// removes duplicates while preserving their first occurrence, and encodes
 /// each certificate with LF line endings and a final newline. Non-certificate
-/// text and malformed PEM blocks are ignored, as in the issuance merge.
-/// Callers validate the payload and its pins before publishing the result.
-#[must_use]
-pub fn normalize_ca_bundle(bundle_pem: &str, trusted: &[String]) -> String {
-    flow::merge_ca_bundle(Some(bundle_pem.as_bytes()), &[], trusted)
+/// text is omitted. Validates the bundle and pins before merging so malformed
+/// input cannot silently remove certificates from the published bundle.
+///
+/// # Errors
+///
+/// Returns an error when the pin list is empty, the bundle is malformed or
+/// contains no certificates, or a pin does not match a certificate in it.
+pub fn normalize_ca_bundle(bundle_pem: &str, trusted: &[String]) -> anyhow::Result<String> {
+    anyhow::ensure!(!trusted.is_empty(), "CA bundle has no trusted fingerprints");
+    crate::kv_payload::validate_bundle_consistency(bundle_pem, trusted)?;
+    Ok(flow::merge_ca_bundle(
+        Some(bundle_pem.as_bytes()),
+        &[],
+        trusted,
+    ))
 }
 
 /// Issues the registrar's own client leaf,

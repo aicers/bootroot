@@ -53,7 +53,8 @@ pub(super) async fn run_bootstrap(args: ResolvedBootstrapArgs, lang: Locale) -> 
         } else {
             &args.trusted_ca_sha256
         };
-        let bundle = bootroot::acme::normalize_ca_bundle(pem, pins);
+        let bundle = bootroot::acme::normalize_ca_bundle(pem, pins)
+            .context("validating CA bundle from the bootstrap artifact")?;
         write_secret_file(&args.ca_bundle_path, &bundle)
             .await
             .with_context(|| {
@@ -190,7 +191,8 @@ pub(super) async fn run_bootstrap(args: ResolvedBootstrapArgs, lang: Locale) -> 
     }
 
     let bundle =
-        bootroot::acme::normalize_ca_bundle(&pulled.ca_bundle_pem, &pulled.trusted_ca_sha256);
+        bootroot::acme::normalize_ca_bundle(&pulled.ca_bundle_pem, &pulled.trusted_ca_sha256)
+            .context("validating CA bundle pulled from OpenBao")?;
     match write_secret_file(&args.ca_bundle_path, &bundle).await {
         Ok(bundle_status) => {
             trust_sync_status = merge_apply_status(trust_sync_status, bundle_status, None);
