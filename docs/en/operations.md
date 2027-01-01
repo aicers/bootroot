@@ -4053,6 +4053,12 @@ This section covers how to operate two trust settings together:
   - `remote-bootstrap`: `bootroot service add` writes trust state to
     OpenBao, and `bootroot-remote bootstrap` applies the trust config and
     CA bundle on the service machine.
+- Provisioning, bootstrap, trust updates and certificate issuance use the
+  same bundle encoding: pinned certificates in first-occurrence order,
+  without duplicates or non-certificate text, with LF line endings and a
+  final newline. Unpinned certificates are omitted. Issuance preserves
+  these bytes when its chain adds no certificate. Legacy bootstrap
+  artifacts without pins retain all certificates in their embedded bundle.
 
 Permissions/ownership:
 

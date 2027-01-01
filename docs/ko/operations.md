@@ -3823,6 +3823,12 @@ bootroot rotate \
   - `remote-bootstrap`: `bootroot service add`가 OpenBao에 trust 상태를
     기록하고, `bootroot-remote bootstrap`이 서비스 머신에 trust 설정과
     CA 번들을 반영합니다.
+- 프로비저닝, bootstrap, trust 갱신과 인증서 발급은 같은 번들 인코딩을
+  사용합니다. 지문이 지정된 인증서만 처음 나타난 순서로 남기고, 중복과
+  인증서가 아닌 텍스트를 제거하며, LF 줄바꿈과 마지막 줄바꿈을 사용합니다.
+  지문이 지정되지 않은 인증서는 제외합니다. 발급 체인이 인증서를 추가하지
+  않으면 번들의 바이트는 그대로 유지됩니다. 지문이 없는 이전 bootstrap
+  아티팩트는 내장 번들의 모든 인증서를 유지합니다.
 
 권한/소유권:
 

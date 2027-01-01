@@ -13,6 +13,43 @@ use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[tokio::test]
+async fn bootstrap_rejects_invalid_trust_without_replacing_existing_files() {
+    let (bundle, pins, _) = ca_bundle_fixture::fixture();
+    for trust in [
+        json!({ "trusted_ca_sha256": pins, "ca_bundle_pem": "not PEM" }),
+        json!({ "trusted_ca_sha256": ["0".repeat(64)], "ca_bundle_pem": bundle }),
+    ] {
+        let paths = BootstrapPaths::new();
+        fs::create_dir_all(paths.ca_bundle.parent().unwrap()).unwrap();
+        fs::write(&paths.ca_bundle, &bundle).unwrap();
+        fs::write(&paths.agent_config, "email = \"operator@example.test\"\n").unwrap();
+        let before: Vec<_> = [&paths.ca_bundle, &paths.agent_config, &paths.secret_id]
+            .into_iter()
+            .map(|path| (path, fs::read(path).unwrap()))
+            .collect();
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/auth/approle/login"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "auth": { "client_token": "remote-token" }
+            })))
+            .mount(&server)
+            .await;
+        stub_shared_service_payloads(&server, trust).await;
+
+        let output = paths.run_json(&server.uri());
+        assert!(!output.status.success(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("trust payload"),
+            "{output:?}"
+        );
+        for (path, contents) in before {
+            assert_eq!(fs::read(path).unwrap(), contents, "{}", path.display());
+        }
+    }
+}
+
+#[tokio::test]
 async fn bootstrap_bundle_writers_match_issuance_for_equivalent_payloads() {
     let (expected, pins, variants) = ca_bundle_fixture::fixture();
     for input in variants {
