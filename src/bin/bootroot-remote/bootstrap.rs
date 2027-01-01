@@ -43,7 +43,19 @@ pub(super) async fn run_bootstrap(args: ResolvedBootstrapArgs, lang: Locale) -> 
     // call so that downstream consumers find the file even if bootstrap
     // fails midway.
     if let Some(pem) = &args.ca_bundle_pem {
-        write_secret_file(&args.ca_bundle_path, pem)
+        // Legacy artifacts omit pins and trust the whole embedded bundle.
+        // Preserve that seed while using the same canonical PEM encoding.
+        let legacy_pins;
+        let pins = if args.trusted_ca_sha256.is_empty() {
+            legacy_pins = bootroot::tls::ca_bundle_fingerprints(pem)
+                .context("reading CA fingerprints from the bootstrap artifact")?;
+            &legacy_pins
+        } else {
+            &args.trusted_ca_sha256
+        };
+        let bundle = bootroot::acme::normalize_ca_bundle(pem, pins)
+            .context("validating CA bundle from the bootstrap artifact")?;
+        write_secret_file(&args.ca_bundle_path, &bundle)
             .await
             .with_context(|| {
                 localized(
@@ -178,7 +190,10 @@ pub(super) async fn run_bootstrap(args: ResolvedBootstrapArgs, lang: Locale) -> 
         warn_state_path_collisions(dir, lang);
     }
 
-    match write_secret_file(&args.ca_bundle_path, &pulled.ca_bundle_pem).await {
+    let bundle =
+        bootroot::acme::normalize_ca_bundle(&pulled.ca_bundle_pem, &pulled.trusted_ca_sha256)
+            .context("validating CA bundle pulled from OpenBao")?;
+    match write_secret_file(&args.ca_bundle_path, &bundle).await {
         Ok(bundle_status) => {
             trust_sync_status = merge_apply_status(trust_sync_status, bundle_status, None);
         }

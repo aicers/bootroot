@@ -22,6 +22,28 @@ pub use flow::{build_registrar_client_csr_params, issue_certificate};
 #[cfg(target_os = "linux")]
 pub(crate) use flow::{merge_ca_bundle, verify_chain_fingerprints};
 
+/// Normalizes a CA bundle using the same merge rules as certificate issuance.
+///
+/// Retains only certificates whose DER SHA-256 fingerprints are in `trusted`,
+/// removes duplicates while preserving their first occurrence, and encodes
+/// each certificate with LF line endings and a final newline. Non-certificate
+/// text is omitted. Validates the bundle and pins before merging so malformed
+/// input cannot silently remove certificates from the published bundle.
+///
+/// # Errors
+///
+/// Returns an error when the pin list is empty, the bundle is malformed or
+/// contains no certificates, or a pin does not match a certificate in it.
+pub fn normalize_ca_bundle(bundle_pem: &str, trusted: &[String]) -> anyhow::Result<String> {
+    anyhow::ensure!(!trusted.is_empty(), "CA bundle has no trusted fingerprints");
+    crate::kv_payload::validate_bundle_consistency(bundle_pem, trusted)?;
+    Ok(flow::merge_ca_bundle(
+        Some(bundle_pem.as_bytes()),
+        &[],
+        trusted,
+    ))
+}
+
 /// Issues the registrar's own client leaf,
 /// `<instance>.bootroot-registrar.<host>.<domain>`, at the profile's
 /// configured paths.
