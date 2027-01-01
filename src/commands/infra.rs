@@ -553,8 +553,11 @@ pub(crate) async fn run_infra_up(args: &InfraUpArgs, messages: &Messages) -> Res
     // OpenBao listens on `https://<non-loopback>:8200`.
     let effective_secrets_dir = resolve_effective_secrets_dir(&state_path, compose_dir);
     let allowed = args.openbao_allow_classical_key_exchange
-        || (state_path.exists()
-            && StateFile::load(&state_path)?.openbao_allow_classical_key_exchange);
+        || if state_path.exists() {
+            StateFile::load(&state_path)?.openbao_allow_classical_key_exchange
+        } else {
+            false
+        };
     if let Some(path) = unseal_file.as_deref() {
         println!("{}", messages.warning_openbao_unseal_from_file());
         let keys = read_unseal_keys_from_file(path, messages)?;
