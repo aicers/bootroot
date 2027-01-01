@@ -1,3 +1,7 @@
+#[cfg(test)]
+#[path = "../../../tests/support/ca_bundle.rs"]
+mod ca_bundle_fixture;
+
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -139,6 +143,7 @@ pub(super) async fn apply_local_service_configs(
     write_local_ca_bundle(
         &ca_bundle_path,
         &sync_material.ca_bundle_pem,
+        &sync_material.trusted_ca_sha256,
         cert_group_policy,
         messages,
     )
@@ -386,20 +391,16 @@ async fn write_local_eab_file(
 /// `chown`ed to the policy gid. This lets a non-root consumer in a
 /// separate container read the bind-mounted file.
 ///
-/// The PEM is normalized to end in a trailing newline before writing to
-/// preserve the historical on-disk shape (`write_ca_bundle` itself writes
-/// bytes verbatim).
+/// Uses the issuance merge rules to encode only the payload's pinned
+/// certificates, so provisioning and later agent writes agree byte for byte.
 async fn write_local_ca_bundle(
     path: &Path,
     bundle_pem: &str,
+    trusted: &[String],
     policy: CertGroupPolicy,
     messages: &Messages,
 ) -> Result<()> {
-    let contents = if bundle_pem.ends_with('\n') {
-        bundle_pem.to_string()
-    } else {
-        format!("{bundle_pem}\n")
-    };
+    let contents = bootroot::acme::normalize_ca_bundle(bundle_pem, trusted);
     fs_util::write_ca_bundle(path, &contents, policy)
         .await
         .with_context(|| messages.error_write_file_failed(&path.display().to_string()))?;
@@ -1103,14 +1104,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn write_local_ca_bundle_matches_issuance_for_equivalent_payloads() {
+        let (expected, pins, variants) = ca_bundle_fixture::fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ca-bundle.pem");
+        for input in variants {
+            write_local_ca_bundle(
+                &path,
+                &input,
+                &pins,
+                CertGroupPolicy::none(),
+                &crate::i18n::test_messages(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), expected.as_bytes());
+        }
+    }
+
+    #[tokio::test]
     async fn write_local_ca_bundle_is_world_readable() {
         use std::os::unix::fs::PermissionsExt as _;
 
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("ca-bundle.pem");
+        let cert = rcgen::generate_simple_self_signed(vec!["ca.example".to_string()])
+            .unwrap()
+            .cert;
+        let pem = cert.pem();
+        let pins = bootroot::tls::ca_bundle_fingerprints(&pem).unwrap();
         write_local_ca_bundle(
             &path,
-            "PEM",
+            pem.trim_end(),
+            &pins,
             CertGroupPolicy::none(),
             &crate::i18n::test_messages(),
         )
@@ -1127,10 +1153,7 @@ mod tests {
             "pre-seeded CA bundle must be world-readable (0644)"
         );
         let contents = std::fs::read_to_string(&path).expect("read bundle");
-        assert_eq!(
-            contents, "PEM\n",
-            "bundle must be normalized to end in a trailing newline"
-        );
+        assert_eq!(contents, pem, "bundle must use the issuance PEM encoding");
     }
 
     #[tokio::test]
@@ -1145,9 +1168,15 @@ mod tests {
         };
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("ca-bundle.pem");
+        let cert = rcgen::generate_simple_self_signed(vec!["ca.example".to_string()])
+            .unwrap()
+            .cert;
+        let pem = cert.pem();
+        let pins = bootroot::tls::ca_bundle_fingerprints(&pem).unwrap();
         write_local_ca_bundle(
             &path,
-            "PEM\n",
+            &pem,
+            &pins,
             CertGroupPolicy::with_gid(gid),
             &crate::i18n::test_messages(),
         )

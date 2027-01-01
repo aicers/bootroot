@@ -12,6 +12,10 @@
 //! force-reissue requests propagate within tens of seconds rather than
 //! waiting up to an hour for the periodic check tick.
 
+#[cfg(test)]
+#[path = "../tests/support/ca_bundle.rs"]
+mod ca_bundle_fixture;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -1251,7 +1255,9 @@ async fn apply_trust_to_disk(
     // below is not the bundle's, and no other writer touches it.
     {
         let _bundle = crate::ca_bundle_lock::hold(ca_bundle_path).await;
-        fs_util::write_ca_bundle(ca_bundle_path, &payload.ca_bundle_pem, policy)
+        let bundle =
+            crate::acme::normalize_ca_bundle(&payload.ca_bundle_pem, &payload.trusted_ca_sha256);
+        fs_util::write_ca_bundle(ca_bundle_path, &bundle, policy)
             .await
             .with_context(|| {
                 format!("Failed to write CA bundle to {}", ca_bundle_path.display())
@@ -3689,10 +3695,10 @@ mod tests {
         std::fs::write(&config_path, "email = \"a@b.c\"\n").unwrap();
         std::fs::write(&bundle_path, "ORIGINAL\n").unwrap();
 
+        let (pins, bundle) = valid_trust_bundle();
         let payload = TrustPayload {
-            trusted_ca_sha256: vec!["a".repeat(64)],
-            ca_bundle_pem: "-----BEGIN CERTIFICATE-----\npem\n-----END CERTIFICATE-----\n"
-                .to_string(),
+            trusted_ca_sha256: pins,
+            ca_bundle_pem: bundle,
         };
 
         let held = crate::ca_bundle_lock::hold(&bundle_path).await;
@@ -3784,7 +3790,7 @@ mod tests {
 
     fn trust_payload(bundle: &str) -> TrustPayload {
         TrustPayload {
-            trusted_ca_sha256: vec!["a".repeat(64)],
+            trusted_ca_sha256: crate::tls::ca_bundle_fingerprints(bundle).unwrap(),
             ca_bundle_pem: bundle.to_string(),
         }
     }
@@ -3799,6 +3805,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let mut host = GenerationHost::new(dir.path());
+        let (new_bundle, _) = generate_ca_cert();
         // A second profile, sharing the key directory, never issued.
         let mut unissued = host.settings.profiles[0].clone();
         unissued.registration_id = "edge-cache".to_string();
@@ -3822,7 +3829,7 @@ mod tests {
             &host.settings,
             &host.config_path,
             "edge-proxy",
-            &trust_payload("bundle two\n"),
+            &trust_payload(&new_bundle),
         )
         .await
         .expect("apply trust");
@@ -3833,7 +3840,7 @@ mod tests {
                 "gen-2".to_string(),
                 "certificate A\n".to_string(),
                 "key A\n".to_string(),
-                "bundle two\n".to_string(),
+                new_bundle.clone(),
             )
         );
         assert_eq!(
@@ -3865,6 +3872,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let mut host = GenerationHost::new(dir.path());
+        let (new_bundle, _) = generate_ca_cert();
         let issuer = b"issuer certificate".to_vec();
         host.settings.trust.trusted_ca_sha256 = vec![crate::tls::sha256_hex(&issuer)];
         let profile = host.settings.profiles[0].clone();
@@ -3893,7 +3901,7 @@ mod tests {
             &host.settings,
             &host.config_path,
             "edge-proxy",
-            &trust_payload("bundle two\n"),
+            &trust_payload(&new_bundle),
         )
         .await
         .expect("apply trust");
@@ -3903,7 +3911,7 @@ mod tests {
                 "gen-2".to_string(),
                 "certificate A\n".to_string(),
                 "key A\n".to_string(),
-                "bundle two\n".to_string(),
+                new_bundle.clone(),
             )
         );
 
@@ -3922,12 +3930,12 @@ mod tests {
                 "gen-3".to_string(),
                 "certificate B\n".to_string(),
                 "key B\n".to_string(),
-                "bundle two\n".to_string(),
+                new_bundle.clone(),
             )
         );
         assert_eq!(
             std::fs::read_to_string(&host.bundle_path).unwrap(),
-            "bundle two\n",
+            new_bundle,
             "the snapshot's bundle is the one at [trust].ca_bundle_path"
         );
         assert_eq!(
@@ -3948,6 +3956,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let mut host = GenerationHost::new(dir.path());
+        let (new_bundle, new_pin) = generate_ca_cert();
         let mut later = host.settings.profiles[0].clone();
         later.registration_id = "edge-cache".to_string();
         later.instance_id = "002".to_string();
@@ -3977,7 +3986,7 @@ mod tests {
             &host.settings,
             &host.config_path,
             "edge-proxy",
-            &trust_payload("bundle two\n"),
+            &trust_payload(&new_bundle),
         )
         .await
         .expect_err("an unusable snapshot fails the trust update");
@@ -3989,7 +3998,7 @@ mod tests {
         );
         assert_eq!(
             std::fs::read_to_string(&host.bundle_path).unwrap(),
-            "bundle two\n",
+            new_bundle,
             "the bundle written before republication stays"
         );
         assert_eq!(
@@ -4014,7 +4023,7 @@ mod tests {
         );
         assert_eq!(
             std::fs::read_to_string(later_generation.join("ca-bundle.pem")).unwrap(),
-            "bundle two\n"
+            new_bundle
         );
         assert_eq!(
             std::fs::read(&host.config_path).unwrap(),
@@ -4027,7 +4036,7 @@ mod tests {
             &host.settings,
             &host.config_path,
             "edge-proxy",
-            &trust_payload("bundle two\n"),
+            &trust_payload(&new_bundle),
         )
         .await
         .expect("the retry succeeds once the snapshot is usable");
@@ -4038,7 +4047,7 @@ mod tests {
                 "gen-2".to_string(),
                 "certificate A\n".to_string(),
                 "key A\n".to_string(),
-                "bundle two\n".to_string(),
+                new_bundle.clone(),
             )
         );
         assert_eq!(
@@ -4047,7 +4056,74 @@ mod tests {
         );
         let updated = std::fs::read_to_string(&host.config_path).unwrap();
         assert!(updated.contains("[trust]"), "{updated}");
-        assert!(updated.contains(&"a".repeat(64)), "{updated}");
+        assert!(updated.contains(&new_pin), "{updated}");
+    }
+
+    #[tokio::test]
+    async fn trust_and_issuance_write_identical_bytes_in_every_order() {
+        use crate::acme::flow::write_merged_ca_bundle;
+
+        let (expected, pins, variants) = ca_bundle_fixture::fixture();
+        let certs = crate::tls::parse_pem_to_cert_list(expected.as_bytes()).unwrap();
+        let chain = vec![certs.last().unwrap().as_ref().to_vec()];
+        for input in variants {
+            let payload = parse_trust_payload(&serde_json::json!({
+                "trusted_ca_sha256": pins,
+                "ca_bundle_pem": input,
+            }))
+            .unwrap();
+            // Both provisioning writers are separately checked against `expected`.
+            // Exercise the agent with and without that pre-seeded file.
+            for seeded in [false, true] {
+                for order in [
+                    &[true, false][..],
+                    &[false, true],
+                    &[false, true, false],
+                    &[true, false, true],
+                ] {
+                    let dir = tempfile::tempdir().unwrap();
+                    let bundle_path = dir.path().join("ca-bundle.pem");
+                    let config_path = dir.path().join("agent.toml");
+                    std::fs::write(&config_path, "email = \"a@b.c\"\n").unwrap();
+                    if seeded {
+                        std::fs::write(&bundle_path, &expected).unwrap();
+                    }
+                    let mut settings = test_settings("edge-proxy");
+                    settings.trust.ca_bundle_path = Some(bundle_path.clone());
+                    for trust_update in order {
+                        if *trust_update {
+                            apply_trust_to_disk(&settings, &config_path, "edge-proxy", &payload)
+                                .await
+                                .unwrap();
+                            assert_eq!(std::fs::read(&bundle_path).unwrap(), expected.as_bytes());
+                        } else {
+                            let before = std::fs::read(&bundle_path).ok();
+                            write_merged_ca_bundle(
+                                &bundle_path,
+                                &chain,
+                                &pins,
+                                CertGroupPolicy::none(),
+                                None,
+                            )
+                            .await
+                            .unwrap();
+                            if before.as_deref() == Some(expected.as_bytes()) {
+                                assert_eq!(
+                                    std::fs::read(&bundle_path).unwrap(),
+                                    before.unwrap(),
+                                    "issuance adding no certificate preserves the trust-update bytes"
+                                );
+                            }
+                        }
+                    }
+                    assert_eq!(
+                        std::fs::read(&bundle_path).unwrap(),
+                        expected.as_bytes(),
+                        "seeded={seeded}, order={order:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[tokio::test]
@@ -4066,10 +4142,10 @@ mod tests {
         let mut settings = test_settings("edge-proxy");
         settings.trust.ca_bundle_path = Some(bundle_path.clone());
 
+        let (pins, bundle) = valid_trust_bundle();
         let payload = TrustPayload {
-            trusted_ca_sha256: vec!["a".repeat(64)],
-            ca_bundle_pem: "-----BEGIN CERTIFICATE-----\npem\n-----END CERTIFICATE-----\n"
-                .to_string(),
+            trusted_ca_sha256: pins,
+            ca_bundle_pem: bundle,
         };
 
         apply_trust_to_disk(&settings, &config_path, "edge-proxy", &payload)
@@ -4089,7 +4165,7 @@ mod tests {
         // Config gets a [trust] section but keeps operator-tuned sections.
         let updated = std::fs::read_to_string(&config_path).unwrap();
         assert!(updated.contains("[trust]"));
-        assert!(updated.contains(&"a".repeat(64)));
+        assert!(updated.contains(payload.trusted_ca_sha256.first().unwrap()));
         assert!(updated.contains("email = \"a@b.c\""));
         assert!(updated.contains("http_responder_url = \"http://r\""));
         let config_mode = std::fs::metadata(&config_path)

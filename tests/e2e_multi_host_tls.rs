@@ -242,7 +242,7 @@ impl TestCa {
 #[derive(Clone)]
 struct TrustKvResponse {
     ca_bundle_pem: String,
-    trusted_ca_sha256: String,
+    trusted_ca_sha256: Vec<String>,
 }
 
 /// Routes an `OpenBao` request path to the canned response body the RN
@@ -342,7 +342,7 @@ fn openbao_route(
                 200,
                 json!({
                     "data": { "data": {
-                        "trusted_ca_sha256": [trust.trusted_ca_sha256],
+                        "trusted_ca_sha256": trust.trusted_ca_sha256,
                         "ca_bundle_pem": trust.ca_bundle_pem,
                     } }
                 })
@@ -945,7 +945,10 @@ async fn test_multi_host_tls_control_plane_happy_path() {
     );
     let trust_response = TrustKvResponse {
         ca_bundle_pem: trust_kv_pem.clone(),
-        trusted_ca_sha256: step_ca.sha256_fingerprint(),
+        trusted_ca_sha256: vec![
+            step_ca.sha256_fingerprint(),
+            extra_trust_ca.sha256_fingerprint(),
+        ],
     };
     let openbao_port = start_openbao_tls_mock(openbao_cert, trust_response).await;
 
@@ -1067,8 +1070,11 @@ async fn test_multi_host_tls_control_plane_happy_path() {
     );
     assert_eq!(
         settings.trust.trusted_ca_sha256,
-        vec![step_ca.sha256_fingerprint()],
-        "agent.toml must carry the OpenBao-supplied SHA-256 pin"
+        vec![
+            step_ca.sha256_fingerprint(),
+            extra_trust_ca.sha256_fingerprint()
+        ],
+        "agent.toml must carry the OpenBao-supplied SHA-256 pins"
     );
     register_http01_via_settings(&settings)
         .await
@@ -1105,7 +1111,7 @@ async fn test_multi_host_tls_rejects_system_trusted_non_artifact_ca() {
     // signature still requires a TrustKvResponse.
     let trust_response = TrustKvResponse {
         ca_bundle_pem: step_ca.pem.clone(),
-        trusted_ca_sha256: step_ca.sha256_fingerprint(),
+        trusted_ca_sha256: vec![step_ca.sha256_fingerprint()],
     };
     let openbao_port = start_openbao_tls_mock(openbao_cert, trust_response).await;
 

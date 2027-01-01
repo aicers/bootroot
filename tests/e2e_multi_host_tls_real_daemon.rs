@@ -24,11 +24,10 @@
 //!    registration against the artifact anchor must also reject.
 //! 3. Pin-enforced rejection — the real daemon is fully provisioned with
 //!    a combined step-ca + system-ca trust bundle and a step-ca pin in
-//!    `/trust`.  Bootstrap unwraps, logs in, and persists the bundle and
-//!    pin into `agent.toml`.  The responder presents a system-ca-signed
-//!    cert whose chain is valid under the combined bundle; the step-ca
-//!    pin rejects the handshake, and removing the pin accepts the same
-//!    chain, isolating the rejection to the pin.
+//!    `/trust`. Bootstrap unwraps, logs in, and persists only the pinned
+//!    CA and the pin. The responder presents a system-ca-signed cert and
+//!    is rejected. The original combined bundle is also checked with and
+//!    without the step-ca pin to isolate the pin's effect.
 //!
 //! # Docker dependency
 //!
@@ -348,6 +347,7 @@ async fn provision_openbao(
     ca_pem: &str,
     extra_trust_ca_pem: &str,
     step_ca_sha256: &str,
+    extra_trust_ca_sha256: Option<&str>,
 ) -> anyhow::Result<ProvisionedOpenBao> {
     let mut client = OpenBaoClient::with_pem_trust(url, ca_pem, &[])?;
 
@@ -409,12 +409,14 @@ async fn provision_openbao(
         )
         .await?;
     let trust_kv_pem = format!("{ca_pem}{extra_trust_ca_pem}");
+    let mut pins = vec![step_ca_sha256];
+    pins.extend(extra_trust_ca_sha256);
     client
         .write_kv(
             KV_MOUNT,
             &format!("bootroot/services/{SERVICE_NAME}/trust"),
             json!({
-                "trusted_ca_sha256": [step_ca_sha256],
+                "trusted_ca_sha256": pins,
                 "ca_bundle_pem": trust_kv_pem,
             }),
         )
@@ -831,6 +833,7 @@ async fn test_real_daemon_multi_host_tls_happy_path() {
         &step_ca.pem,
         &extra_trust_ca.pem,
         &step_ca.sha256_fingerprint(),
+        Some(&extra_trust_ca.sha256_fingerprint()),
     )
     .await
     .expect("provision openbao");
@@ -946,8 +949,11 @@ async fn test_real_daemon_multi_host_tls_happy_path() {
     );
     assert_eq!(
         settings.trust.trusted_ca_sha256,
-        vec![provisioned.trust_sha256.clone()],
-        "agent.toml must carry the OpenBao-supplied SHA-256 pin"
+        vec![
+            provisioned.trust_sha256.clone(),
+            extra_trust_ca.sha256_fingerprint()
+        ],
+        "agent.toml must carry the OpenBao-supplied SHA-256 pins"
     );
 
     register_http01_via_settings(&settings)
@@ -1004,6 +1010,7 @@ async fn test_real_daemon_multi_host_tls_rejects_system_trusted_non_artifact_ca(
         &system_ca.pem,
         &step_ca.pem,
         &system_ca.sha256_fingerprint(),
+        None,
     )
     .await
     .expect("provision openbao");
@@ -1148,12 +1155,13 @@ async fn test_real_daemon_multi_host_tls_pin_rejects_non_pinned_chain() {
 
     // Provision the real daemon.  `/trust` carries the combined
     // step-ca + system-ca bundle and a pin on step-ca.  Bootstrap
-    // will persist both into agent.toml.
+    // will persist the pinned subset of the bundle and the pin into agent.toml.
     let provisioned = provision_openbao(
         &openbao_url,
         &step_ca.pem,
         &system_ca.pem,
         &step_ca.sha256_fingerprint(),
+        None,
     )
     .await
     .expect("provision openbao");
@@ -1205,8 +1213,8 @@ async fn test_real_daemon_multi_host_tls_pin_rejects_non_pinned_chain() {
     );
 
     // Bootstrap must succeed: daemon cert is step-ca-signed, matching
-    // the artifact anchor.  The combined trust bundle and the step-ca
-    // pin land in agent.toml via the `/trust` KV read.
+    // the artifact anchor. The pinned CA and the step-ca pin land in
+    // agent.toml via the `/trust` KV read.
     let output = run_remote_bootstrap(&service_node, &artifact_path, None).await;
     assert!(
         output.status.success(),
@@ -1228,21 +1236,29 @@ async fn test_real_daemon_multi_host_tls_pin_rejects_non_pinned_chain() {
     let persisted_bundle =
         fs::read_to_string(service_node.ca_bundle_path()).expect("read persisted CA bundle");
     assert_eq!(
-        persisted_bundle, provisioned.trust_kv_pem,
-        "persisted trust bundle must combine step-ca and system-ca from /trust"
+        persisted_bundle, step_ca.pem,
+        "persisted trust bundle must exclude the unpinned system-ca from /trust"
     );
 
     // http01 registration driven by the bootstrap-produced agent.toml:
-    // the chain validates under the combined bundle, but the pin on
-    // step-ca rejects the system-ca-signed responder cert.
+    // the unpinned system-ca has been removed, so the responder is rejected.
     let err = register_http01_via_settings(&settings)
         .await
-        .expect_err("pin mismatch must reject even when chain validates");
+        .expect_err("the unpinned system-ca must be rejected");
     let msg = err.to_string();
     assert!(
         msg.contains("Failed to register HTTP-01 token") || msg.contains("certificate"),
         "expected TLS failure from responder client, got: {msg}"
     );
+
+    // The original mixed bundle still proves the pin itself rejects this chain.
+    register_http01_with_trust(
+        &admin_base_url,
+        &provisioned.trust_kv_pem,
+        std::slice::from_ref(&provisioned.trust_sha256),
+    )
+    .await
+    .expect_err("a pin rejects the unpinned CA even in a mixed bundle");
 
     // Sanity check: without the pin, the same chain is accepted.
     register_http01_with_trust(&admin_base_url, &provisioned.trust_kv_pem, &[])

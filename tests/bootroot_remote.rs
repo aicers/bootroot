@@ -1,5 +1,9 @@
 #![cfg(unix)]
 
+#[cfg(test)]
+#[path = "support/ca_bundle.rs"]
+mod ca_bundle_fixture;
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
@@ -7,6 +11,91 @@ use serde_json::json;
 use tempfile::tempdir;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
+
+#[tokio::test]
+async fn bootstrap_bundle_writers_match_issuance_for_equivalent_payloads() {
+    let (expected, pins, variants) = ca_bundle_fixture::fixture();
+    for input in variants {
+        let paths = BootstrapPaths::new();
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/auth/approle/login"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "auth": { "client_token": "remote-token" }
+            })))
+            .mount(&server)
+            .await;
+        stub_shared_service_payloads(
+            &server,
+            json!({
+                "trusted_ca_sha256": pins,
+                "ca_bundle_pem": input,
+            }),
+        )
+        .await;
+
+        // An empty role_id passes path validation but stops before any KV read.
+        // This checks that the later KV write cannot conceal different bytes.
+        let empty_role_id = paths.agent_config.parent().unwrap().join("empty-role-id");
+        fs::write(&empty_role_id, " \n").unwrap();
+        let artifact = paths.agent_config.parent().unwrap().join("bootstrap.json");
+        fs::write(
+            &artifact,
+            serde_json::to_vec(&json!({
+                "schema_version": 5,
+                "openbao_url": server.uri(),
+                "kv_mount": "secret",
+                "registration_id": "edge-proxy",
+                "service_name": "edge-proxy",
+                "profile_instance_id": "001",
+                "role_id_path": empty_role_id,
+                "secret_id_path": paths.secret_id,
+                "eab_file_path": paths.eab_file,
+                "agent_config_path": paths.agent_config,
+                "ca_bundle_path": paths.ca_bundle,
+                "ca_bundle_pem": input,
+                "trusted_ca_sha256": pins,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_bootroot-remote"))
+            .arg("bootstrap")
+            .arg("--artifact")
+            .arg(&artifact)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("Secret file is empty"),
+            "{output:?}"
+        );
+        assert_eq!(fs::read(&paths.ca_bundle).unwrap(), expected.as_bytes());
+
+        if input == expected {
+            let mut legacy: serde_json::Value =
+                serde_json::from_slice(&fs::read(&artifact).unwrap()).unwrap();
+            legacy.as_object_mut().unwrap().remove("trusted_ca_sha256");
+            legacy["ca_bundle_pem"] =
+                json!(format!("header\n{expected}{expected}").replace('\n', "\r\n"));
+            fs::write(&artifact, serde_json::to_vec(&legacy).unwrap()).unwrap();
+            let output = std::process::Command::new(env!("CARGO_BIN_EXE_bootroot-remote"))
+                .arg("bootstrap")
+                .arg("--artifact")
+                .arg(&artifact)
+                .output()
+                .unwrap();
+            assert!(!output.status.success());
+            assert!(String::from_utf8_lossy(&output.stderr).contains("Secret file is empty"));
+            assert_eq!(fs::read(&paths.ca_bundle).unwrap(), expected.as_bytes());
+        }
+
+        fs::remove_file(&paths.ca_bundle).unwrap();
+        let output = paths.run_json(&server.uri());
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(fs::read(&paths.ca_bundle).unwrap(), expected.as_bytes());
+    }
+}
 
 #[tokio::test]
 async fn test_bootroot_remote_applies_service_secrets() {
